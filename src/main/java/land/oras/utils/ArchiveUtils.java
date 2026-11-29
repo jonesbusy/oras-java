@@ -65,6 +65,9 @@ public final class ArchiveUtils {
      */
     private static final Logger LOG = LoggerFactory.getLogger(ArchiveUtils.class);
 
+    // PATH_MAX on Linux
+    private static final int MAX_SYMLINK_TARGET_LENGTH = 4096;
+
     /**
      * Hidden constructor
      */
@@ -350,10 +353,20 @@ public final class ArchiveUtils {
      * @param target The target directory
      */
     public static void untar(Path path, Path target) {
-        try {
-            untar(Files.newInputStream(path), target);
+        untar(path, target, ExtractionLimits.DEFAULT);
+    }
+
+    /**
+     * Extract a tar file to a target directory
+     * @param path The tar file
+     * @param target The target directory
+     * @param limits The extraction limits
+     */
+    public static void untar(Path path, Path target, ExtractionLimits limits) {
+        try (InputStream fis = Files.newInputStream(path)) {
+            untar(fis, target, limits);
         } catch (IOException e) {
-            throw new OrasException("Failed to extract tar.gz file", e);
+            throw new OrasException("Failed to extract tar file", e);
         }
     }
 
@@ -364,11 +377,27 @@ public final class ArchiveUtils {
      * @param mediaType The media type of the compressed file
      */
     public static void uncompressuntar(Path path, Path target, String mediaType) {
+        uncompressuntar(path, target, mediaType, ExtractionLimits.DEFAULT);
+    }
+
+    /**
+     * Uncompress a compressed file and untar it to the target directory
+     * @param path The compressed file
+     * @param target The target directory
+     * @param mediaType The media type of the compressed file
+     * @param limits The extraction limits, applied to both the uncompress and the extract step
+     */
+    public static void uncompressuntar(Path path, Path target, String mediaType, ExtractionLimits limits) {
+        LocalPath tar = null;
         try {
-            LocalPath tar = uncompress(Files.newInputStream(path), mediaType);
-            untar(tar.getPath(), target);
+            tar = uncompress(Files.newInputStream(path), mediaType, limits);
+            untar(tar.getPath(), target, limits);
         } catch (IOException e) {
             throw new OrasException("Failed to extract tar.gz file", e);
+        } finally {
+            if (tar != null) {
+                deleteQuietly(tar.getPath());
+            }
         }
     }
 
@@ -401,8 +430,18 @@ public final class ArchiveUtils {
      * @param target The target directory
      */
     public static void unzip(Path path, Path target) {
+        unzip(path, target, ExtractionLimits.DEFAULT);
+    }
+
+    /**
+     * Extract a zip file to a target directory
+     * @param path The zip file
+     * @param target The target directory
+     * @param limits The extraction limits
+     */
+    public static void unzip(Path path, Path target, ExtractionLimits limits) {
         try {
-            unzip(Files.newInputStream(path), target);
+            unzip(Files.newInputStream(path), target, limits);
         } catch (IOException e) {
             throw new OrasException("Failed to extract zip file", e);
         }
@@ -414,8 +453,12 @@ public final class ArchiveUtils {
      * @return The local path to the temporary directory
      */
     static LocalPath unzip(InputStream fis) {
+        return unzip(fis, ExtractionLimits.DEFAULT);
+    }
+
+    static LocalPath unzip(InputStream fis, ExtractionLimits limits) {
         Path tempDir = createTempDir();
-        unzip(fis, tempDir);
+        unzip(fis, tempDir, limits);
         return LocalPath.of(tempDir);
     }
 
@@ -425,6 +468,11 @@ public final class ArchiveUtils {
      * @param target The target directory
      */
     static void unzip(InputStream fis, Path target) {
+        unzip(fis, target, ExtractionLimits.DEFAULT);
+    }
+
+    static void unzip(InputStream fis, Path target, ExtractionLimits limits) {
+        ExtractionLimits.Budget budget = limits.newBudget();
         // Open the zip file for reading
         try {
             Files.createDirectories(target);
@@ -434,6 +482,7 @@ public final class ArchiveUtils {
 
                 // Iterate through zip entries
                 while ((entry = zais.getNextEntry()) != null) {
+                    budget.addEntry();
 
                     // Check if the entry is outside the target directory
                     ensureSafeEntry(entry, target);
@@ -454,9 +503,8 @@ public final class ArchiveUtils {
                         if (entry.isUnixSymlink() || (asiField != null && asiField.isLink())) {
                             LOG.debug("Extracting symlink: {}", entry.getName());
                             Files.createDirectories(outputPath.getParent());
-                            String linkStr = asiField != null
-                                    ? asiField.getLinkedFile()
-                                    : new String(zais.readAllBytes(), StandardCharsets.UTF_8);
+                            String linkStr =
+                                    asiField != null ? asiField.getLinkedFile() : readSymlinkTarget(zais, budget);
                             Path linkPath = Paths.get(linkStr);
                             ensureSafeSymlinkTarget(outputPath, linkPath, target);
                             createSymbolicLink(outputPath, linkPath);
@@ -469,12 +517,14 @@ public final class ArchiveUtils {
                                     StandardOpenOption.TRUNCATE_EXISTING,
                                     StandardOpenOption.WRITE,
                                     LinkOption.NOFOLLOW_LINKS)) {
-                                zais.transferTo(out);
+                                copyBounded(zais, out, budget);
                             }
                         }
                     }
                 }
             }
+        } catch (ExtractionLimits.ExtractionLimitException e) {
+            throw new OrasException("Failed to extract zip file: " + e.getMessage(), e);
         } catch (IOException e) {
             throw new OrasException("Failed to extract zip file", e);
         }
@@ -486,7 +536,17 @@ public final class ArchiveUtils {
      * @param target The target directory
      */
     public static void untar(InputStream fis, Path target) {
+        untar(fis, target, ExtractionLimits.DEFAULT);
+    }
 
+    /**
+     * Extract a tar file to a target directory
+     * @param fis The archive stream
+     * @param target The target directory
+     * @param limits The extraction limits
+     */
+    public static void untar(InputStream fis, Path target, ExtractionLimits limits) {
+        ExtractionLimits.Budget budget = limits.newBudget();
         // Open the tar.gz file for reading
         try {
             Files.createDirectories(target);
@@ -496,6 +556,7 @@ public final class ArchiveUtils {
                 TarArchiveEntry entry;
                 // Iterate through tar entries
                 while ((entry = tais.getNextEntry()) != null) {
+                    budget.addEntry();
 
                     // Check if the entry is outside the target directory
                     ensureSafeEntry(entry, target);
@@ -527,7 +588,7 @@ public final class ArchiveUtils {
                                     StandardOpenOption.TRUNCATE_EXISTING,
                                     StandardOpenOption.WRITE,
                                     LinkOption.NOFOLLOW_LINKS)) {
-                                tais.transferTo(out);
+                                copyBounded(tais, out, budget);
                             }
                             if (OsUtils.isPosixFileSystemSupported()) {
                                 Files.setPosixFilePermissions(outputPath, convertToPosixPermissions(entry.getMode()));
@@ -536,8 +597,10 @@ public final class ArchiveUtils {
                     }
                 }
             }
+        } catch (ExtractionLimits.ExtractionLimitException e) {
+            throw new OrasException("Failed to extract tar file: " + e.getMessage(), e);
         } catch (IOException e) {
-            throw new OrasException("Failed to extract tar.gz file", e);
+            throw new OrasException("Failed to extract tar file", e);
         }
     }
 
@@ -558,7 +621,18 @@ public final class ArchiveUtils {
      * @return The path to the tar.gz file or the tar.zstd file
      */
     public static LocalPath uncompress(InputStream is, String mediaType) {
-        return SupportedCompression.fromMediaType(mediaType).uncompress(is);
+        return uncompress(is, mediaType, ExtractionLimits.DEFAULT);
+    }
+
+    /**
+     * Extract a compressed file from a tar.gz or tar.zstd file depending on the requested media type
+     * @param is The compressed input stream
+     * @param mediaType The media type of the stream to select the uncompression method
+     * @param limits The extraction limits
+     * @return The uncompressed content in a temporary location
+     */
+    public static LocalPath uncompress(InputStream is, String mediaType, ExtractionLimits limits) {
+        return SupportedCompression.fromMediaType(mediaType).uncompress(is, limits);
     }
 
     static LocalPath compressZstd(LocalPath tarFile) {
@@ -593,34 +667,83 @@ public final class ArchiveUtils {
         return LocalPath.of(tarGzFile, Const.DEFAULT_BLOB_DIR_MEDIA_TYPE);
     }
 
-    static LocalPath uncompressGzip(InputStream inputStream) {
+    static LocalPath uncompressGzip(InputStream inputStream, ExtractionLimits limits) {
         LOG.trace("Uncompressing tar.gz file");
         Path tarFile = createTempTar();
         try (BufferedInputStream bis = new BufferedInputStream(inputStream);
-                GzipCompressorInputStream gzis = new GzipCompressorInputStream(bis);
+                GzipCompressorInputStream cis = new GzipCompressorInputStream(bis);
                 OutputStream fos = Files.newOutputStream(tarFile);
                 BufferedOutputStream bos = new BufferedOutputStream(fos)) {
-
-            gzis.transferTo(bos);
+            copyBounded(cis, bos, limits.newBudget());
+        } catch (ExtractionLimits.ExtractionLimitException e) {
+            deleteQuietly(tarFile);
+            throw new OrasException("Failed to uncompress tar.gz file: " + e.getMessage(), e);
         } catch (IOException e) {
+            deleteQuietly(tarFile);
             throw new OrasException("Failed to uncompress tar.gz file", e);
         }
         return LocalPath.of(tarFile, Const.DEFAULT_BLOB_MEDIA_TYPE);
     }
 
-    static LocalPath uncompressZstd(InputStream inputStream) {
-        LOG.trace("Uncompressing zstd file");
+    static LocalPath uncompressZstd(InputStream inputStream, ExtractionLimits limits) {
+        LOG.trace("Uncompressing tar.zstd file");
         Path tarFile = createTempTar();
         try (BufferedInputStream bis = new BufferedInputStream(inputStream);
-                ZstdCompressorInputStream gzis = new ZstdCompressorInputStream(bis);
+                ZstdCompressorInputStream cis = new ZstdCompressorInputStream(bis);
                 OutputStream fos = Files.newOutputStream(tarFile);
                 BufferedOutputStream bos = new BufferedOutputStream(fos)) {
-
-            gzis.transferTo(bos);
+            copyBounded(cis, bos, limits.newBudget());
+        } catch (ExtractionLimits.ExtractionLimitException e) {
+            deleteQuietly(tarFile);
+            throw new OrasException("Failed to uncompress tar.zstd file: " + e.getMessage(), e);
         } catch (IOException e) {
+            deleteQuietly(tarFile);
             throw new OrasException("Failed to uncompress tar.zstd file", e);
         }
         return LocalPath.of(tarFile, Const.DEFAULT_BLOB_MEDIA_TYPE);
+    }
+
+    static LocalPath copyTar(InputStream inputStream, ExtractionLimits limits) {
+        Path tarFile = createTempTar();
+        try (InputStream is = inputStream;
+                OutputStream fos = Files.newOutputStream(tarFile);
+                BufferedOutputStream bos = new BufferedOutputStream(fos)) {
+            copyBounded(is, bos, limits.newBudget());
+        } catch (ExtractionLimits.ExtractionLimitException e) {
+            deleteQuietly(tarFile);
+            throw new OrasException("Failed to copy stream to temporary file: " + e.getMessage(), e);
+        } catch (IOException e) {
+            deleteQuietly(tarFile);
+            throw new OrasException("Failed to copy stream to temporary file", e);
+        }
+        return LocalPath.of(tarFile, Const.DEFAULT_BLOB_MEDIA_TYPE);
+    }
+
+    private static void copyBounded(InputStream in, OutputStream out, ExtractionLimits.Budget budget)
+            throws IOException {
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            budget.addBytes(read);
+            out.write(buffer, 0, read);
+        }
+    }
+
+    private static String readSymlinkTarget(InputStream in, ExtractionLimits.Budget budget) throws IOException {
+        byte[] link = in.readNBytes(MAX_SYMLINK_TARGET_LENGTH + 1);
+        budget.addBytes(link.length);
+        if (link.length > MAX_SYMLINK_TARGET_LENGTH) {
+            throw new IOException("Symlink target exceeds %d bytes".formatted(MAX_SYMLINK_TARGET_LENGTH));
+        }
+        return new String(link, StandardCharsets.UTF_8);
+    }
+
+    private static void deleteQuietly(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException e) {
+            LOG.warn("Failed to delete temporary file {}", path, e);
+        }
     }
 
     /**

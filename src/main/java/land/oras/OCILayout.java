@@ -32,6 +32,7 @@ import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Supplier;
@@ -40,6 +41,7 @@ import land.oras.OCI.PushOptions;
 import land.oras.exception.OrasException;
 import land.oras.utils.ArchiveUtils;
 import land.oras.utils.Const;
+import land.oras.utils.ExtractionLimits;
 import land.oras.utils.JsonUtils;
 import land.oras.utils.SupportedAlgorithm;
 import org.jspecify.annotations.Nullable;
@@ -877,6 +879,8 @@ public final class OCILayout extends OCI<LayoutRef> {
          */
         private boolean tarAlreadyExisted;
 
+        private ExtractionLimits extractionLimits = ExtractionLimits.DEFAULT;
+
         /**
          * Hidden constructor
          */
@@ -901,14 +905,21 @@ public final class OCILayout extends OCI<LayoutRef> {
                 // Tar-backed layout: work in a temp directory
                 Path workDir = ArchiveUtils.createTempDir();
                 tarAlreadyExisted = Files.exists(path);
-                if (tarAlreadyExisted) {
-                    ArchiveUtils.untar(path, workDir);
-                }
                 layout.setPath(workDir);
                 layout.setTarPath(path);
             } else {
                 layout.setPath(path);
             }
+            return this;
+        }
+
+        /**
+         * Set limits applied when opening a tar-backed layout.
+         * @param extractionLimits the extraction limits
+         * @return The builder
+         */
+        public OCILayout.Builder withExtractionLimits(ExtractionLimits extractionLimits) {
+            this.extractionLimits = Objects.requireNonNull(extractionLimits, "extractionLimits");
             return this;
         }
 
@@ -925,6 +936,9 @@ public final class OCILayout extends OCI<LayoutRef> {
          * @return The registry
          */
         public OCILayout build() {
+            if (tarAlreadyExisted) {
+                ArchiveUtils.untar(Objects.requireNonNull(layout.tarPath), layout.path, extractionLimits);
+            }
             if (!Files.isDirectory(layout.path)) {
                 try {
                     Files.createDirectory(layout.path);

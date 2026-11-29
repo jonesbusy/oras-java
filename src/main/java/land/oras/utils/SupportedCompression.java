@@ -21,9 +21,7 @@
 package land.oras.utils;
 
 import java.io.InputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import land.oras.LocalPath;
 import land.oras.exception.OrasException;
@@ -40,16 +38,7 @@ public enum SupportedCompression {
     /**
      * No compression
      */
-    NO_COMPRESSION(Const.DEFAULT_BLOB_MEDIA_TYPE, "tar", (localPath -> localPath), (is -> {
-        // This is just a tar we need to copy the stream to a temporary file
-        try {
-            Path temp = ArchiveUtils.createTempTar();
-            Files.copy(is, temp, StandardCopyOption.REPLACE_EXISTING);
-            return LocalPath.of(temp, Const.DEFAULT_BLOB_MEDIA_TYPE);
-        } catch (Exception e) {
-            throw new OrasException("Failed to copy stream to temporary file", e);
-        }
-    })),
+    NO_COMPRESSION(Const.DEFAULT_BLOB_MEDIA_TYPE, "tar", (localPath -> localPath), ArchiveUtils::copyTar),
 
     /**
      * ZIP
@@ -84,7 +73,7 @@ public enum SupportedCompression {
     /**
      * The uncompress function
      */
-    private final Function<InputStream, LocalPath> uncompressFunction;
+    private final BiFunction<InputStream, ExtractionLimits, LocalPath> uncompressFunction;
 
     /**
      * Get the supported compression
@@ -94,7 +83,7 @@ public enum SupportedCompression {
             String mediaType,
             String fileExtension,
             Function<LocalPath, LocalPath> compressFunction,
-            Function<InputStream, LocalPath> uncompressFunction) {
+            BiFunction<InputStream, ExtractionLimits, LocalPath> uncompressFunction) {
         this.mediaType = mediaType;
         this.fileExtension = fileExtension;
         this.compressFunction = compressFunction;
@@ -140,7 +129,11 @@ public enum SupportedCompression {
      * @return The uncompressed path
      */
     LocalPath uncompress(InputStream inputStream) {
-        return uncompressFunction.apply(inputStream);
+        return uncompress(inputStream, ExtractionLimits.DEFAULT);
+    }
+
+    LocalPath uncompress(InputStream inputStream, ExtractionLimits limits) {
+        return uncompressFunction.apply(inputStream, limits);
     }
 
     /**

@@ -60,6 +60,7 @@ import land.oras.policy.PolicyContext;
 import land.oras.policy.Transport;
 import land.oras.utils.ArchiveUtils;
 import land.oras.utils.Const;
+import land.oras.utils.ExtractionLimits;
 import land.oras.utils.JsonUtils;
 import land.oras.utils.SupportedAlgorithm;
 import org.jspecify.annotations.NullMarked;
@@ -158,6 +159,8 @@ public final class Registry extends OCI<ContainerRef> {
      * Maximum number of pages to fetch during referrer listing (0 = unlimited).
      */
     private int referrerListMaxPages = 100;
+
+    private ExtractionLimits extractionLimits = ExtractionLimits.DEFAULT;
 
     /**
      * The containers policy for trust verification
@@ -377,6 +380,10 @@ public final class Registry extends OCI<ContainerRef> {
 
     private void setReferrerListMaxPages(int referrerListMaxPages) {
         this.referrerListMaxPages = referrerListMaxPages;
+    }
+
+    private void setExtractionLimits(ExtractionLimits extractionLimits) {
+        this.extractionLimits = extractionLimits;
     }
 
     private void setContainersPolicy(ContainersPolicy containersPolicy) {
@@ -1710,20 +1717,31 @@ public final class Registry extends OCI<ContainerRef> {
                 LOG.debug("Extracting blob to: {}", path);
 
                 // Uncompress the tar.gz archive and verify digest if present
-                LocalPath tempArchive = ArchiveUtils.uncompress(is, layer.getMediaType());
-                String expectedDigest = layer.getAnnotations().get(Const.ANNOTATION_ORAS_CONTENT_DIGEST);
-                if (expectedDigest != null) {
-                    LOG.trace("Expected digest: {}", expectedDigest);
-                    String actualDigest = ref.getAlgorithm().digest(tempArchive.getPath());
-                    LOG.trace("Actual digest: {}", actualDigest);
-                    if (!expectedDigest.equals(actualDigest)) {
-                        throw new OrasException(
-                                "Digest mismatch: expected %s but got %s".formatted(expectedDigest, actualDigest));
+                LocalPath tempArchive = ArchiveUtils.uncompress(is, layer.getMediaType(), extractionLimits);
+                try {
+                    String expectedDigest = layer.getAnnotations().get(Const.ANNOTATION_ORAS_CONTENT_DIGEST);
+                    if (expectedDigest != null) {
+                        LOG.trace("Expected digest: {}", expectedDigest);
+                        String actualDigest = ref.getAlgorithm().digest(tempArchive.getPath());
+                        LOG.trace("Actual digest: {}", actualDigest);
+                        if (!expectedDigest.equals(actualDigest)) {
+                            throw new OrasException(
+                                    "Digest mismatch: expected %s but got %s".formatted(expectedDigest, actualDigest));
+                        }
+                    }
+
+                    try (InputStream tempInput = Files.newInputStream(tempArchive.getPath())) {
+                        ArchiveUtils.untar(tempInput, path, extractionLimits);
+                    }
+                } finally {
+                    try {
+                        if (Files.isRegularFile(tempArchive.getPath())) {
+                            Files.deleteIfExists(tempArchive.getPath());
+                        }
+                    } catch (IOException e) {
+                        LOG.warn("Failed to delete temporary archive {}", tempArchive.getPath(), e);
                     }
                 }
-
-                // Extract the tar
-                ArchiveUtils.untar(Files.newInputStream(tempArchive.getPath()), path);
 
             } else {
                 Path targetPath = path.resolve(layer.getAnnotations().get(Const.ANNOTATION_TITLE))
@@ -1924,6 +1942,7 @@ public final class Registry extends OCI<ContainerRef> {
             this.registry.setMaxRetryDelayMs(registry.maxRetryDelayMs);
             this.registry.setTagListMaxPages(registry.tagListMaxPages);
             this.registry.setReferrerListMaxPages(registry.referrerListMaxPages);
+            this.registry.setExtractionLimits(registry.extractionLimits);
             this.registry.setContainersPolicy(registry.getContainersPolicy());
             this.registry.setRegistriesConf(registry.getRegistriesConf());
             if (registry.meterRegistry != null) {
@@ -2178,6 +2197,19 @@ public final class Registry extends OCI<ContainerRef> {
          */
         public Builder withReferrerListMaxPages(int referrerListMaxPages) {
             registry.setReferrerListMaxPages(referrerListMaxPages);
+            return this;
+        }
+
+        /**
+         * Set the limits applied to layers unpacked during pull. Decompression and extraction are each
+         * checked against them, and pulling fails with an {@link OrasException} when one is exceeded.
+         * Defaults to {@link ExtractionLimits#DEFAULT}.
+         *
+         * @param extractionLimits the extraction limits
+         * @return The builder
+         */
+        public Builder withExtractionLimits(ExtractionLimits extractionLimits) {
+            registry.setExtractionLimits(Objects.requireNonNull(extractionLimits, "extractionLimits"));
             return this;
         }
 

@@ -44,6 +44,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -64,8 +65,12 @@ import land.oras.auth.Scopes;
 import land.oras.auth.UsernamePasswordProvider;
 import land.oras.exception.OrasException;
 import land.oras.utils.Const;
+import land.oras.utils.ExtractionLimits;
 import land.oras.utils.JsonUtils;
 import land.oras.utils.SupportedAlgorithm;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
@@ -1544,6 +1549,88 @@ class RegistryWireMockTest {
         assertFalse(
                 Files.exists(outputDir.getParent().resolve("traversed-file.txt")),
                 "Blob must not be written outside the output directory");
+    }
+
+    @Test
+    void pullArtifactShouldRejectDecompressionBomb(WireMockRuntimeInfo wmRuntimeInfo) throws Exception {
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        String registryUrl = wmRuntimeInfo.getHttpBaseUrl().replace("http://", "");
+        long uncompressedSize = 16L * 1024 * 1024;
+        long limit = 1024L * 1024;
+
+        Path tar = configDir.resolve("bomb.tar");
+        try (TarArchiveOutputStream tout = new TarArchiveOutputStream(Files.newOutputStream(tar))) {
+            TarArchiveEntry entry = new TarArchiveEntry("zeros.bin");
+            entry.setSize(uncompressedSize);
+            tout.putArchiveEntry(entry);
+            byte[] buffer = new byte[64 * 1024];
+            for (long written = 0; written < uncompressedSize; written += buffer.length) {
+                tout.write(buffer);
+            }
+            tout.closeArchiveEntry();
+        }
+        Path tarGz = configDir.resolve("bomb.tar.gz");
+        try (OutputStream os = new GzipCompressorOutputStream(Files.newOutputStream(tarGz))) {
+            Files.copy(tar, os);
+        }
+        byte[] blobContent = Files.readAllBytes(tarGz);
+        String blobDigest = SupportedAlgorithm.SHA256.digest(blobContent);
+        // Valid digests so only the extraction limit can stop the pull
+        String contentDigest = SupportedAlgorithm.SHA256.digest(tar);
+
+        Layer bombLayer = Layer.fromDigest(blobDigest, blobContent.length)
+                .withMediaType(Const.DEFAULT_BLOB_DIR_MEDIA_TYPE)
+                .withAnnotations(Map.of(
+                        Const.ANNOTATION_TITLE, "bomb",
+                        Const.ANNOTATION_ORAS_UNPACK, "true",
+                        Const.ANNOTATION_ORAS_CONTENT_DIGEST, contentDigest));
+        Manifest manifest = Manifest.empty().withLayers(List.of(bombLayer));
+        String manifestJson = JsonUtils.toJson(manifest);
+        String manifestDigest = SupportedAlgorithm.SHA256.digest(manifestJson.getBytes(StandardCharsets.UTF_8));
+
+        wireMock.register(head(urlEqualTo("/v2/library/bomb/manifests/latest"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_MANIFEST_MEDIA_TYPE)
+                        .withHeader(Const.DOCKER_CONTENT_DIGEST_HEADER, manifestDigest)));
+        wireMock.register(get(urlEqualTo("/v2/library/bomb/manifests/latest"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_MANIFEST_MEDIA_TYPE)
+                        .withHeader(Const.DOCKER_CONTENT_DIGEST_HEADER, manifestDigest)
+                        .withBody(manifestJson)));
+        wireMock.register(get(urlEqualTo("/v2/library/bomb/blobs/%s".formatted(blobDigest)))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withBody(blobContent)
+                        .withHeader(Const.DOCKER_CONTENT_DIGEST_HEADER, blobDigest)));
+
+        ContainerRef containerRef = ContainerRef.parse("%s/library/bomb:latest".formatted(registryUrl));
+
+        Registry unlimited = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .withExtractionLimits(ExtractionLimits.UNLIMITED)
+                .build();
+        Path okDir = configDir.resolve("pull-ok");
+        Files.createDirectories(okDir);
+        unlimited.pullArtifact(containerRef, okDir, true);
+        assertEquals(uncompressedSize, Files.size(okDir.resolve("zeros.bin")));
+
+        Registry registry = Registry.Builder.builder()
+                .from(unlimited)
+                .withExtractionLimits(ExtractionLimits.DEFAULT.withMaxBytes(limit))
+                .build();
+        Path outputDir = configDir.resolve("pull-bomb");
+        Files.createDirectories(outputDir);
+        Throwable cause = assertThrows(Exception.class, () -> registry.pullArtifact(containerRef, outputDir, true));
+        while (cause.getCause() != null && !cause.getMessage().contains("maximum uncompressed size")) {
+            cause = cause.getCause();
+        }
+        assertTrue(
+                cause.getMessage().contains("maximum uncompressed size"),
+                "Expected extraction limit error but was: " + cause.getMessage());
+        assertFalse(Files.exists(outputDir.resolve("zeros.bin")), "Bomb payload must not be extracted");
     }
 
     @Test

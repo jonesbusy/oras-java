@@ -25,6 +25,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,12 +35,14 @@ import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import land.oras.LocalPath;
+import land.oras.OCILayout;
 import land.oras.exception.OrasException;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.archivers.zip.AsiExtraField;
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
+import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
@@ -566,5 +569,191 @@ class ArchiveUtilsTest {
         }
         ArchiveUtils.unzip(zip2, target);
         assertEquals("second-overwritten", Files.readString(target.resolve("file.txt")));
+    }
+
+    private static void writeZeroEntry(TarArchiveOutputStream tout, String name, long size) throws IOException {
+        TarArchiveEntry entry = new TarArchiveEntry(name);
+        entry.setSize(size);
+        tout.putArchiveEntry(entry);
+        byte[] buffer = new byte[64 * 1024];
+        for (long written = 0; written < size; written += buffer.length) {
+            tout.write(buffer, 0, (int) Math.min(buffer.length, size - written));
+        }
+        tout.closeArchiveEntry();
+    }
+
+    private static Path gzipBomb(Path dir, long uncompressedSize) throws IOException {
+        Path bomb = dir.resolve("bomb.tar.gz");
+        try (OutputStream os = Files.newOutputStream(bomb);
+                TarArchiveOutputStream tout = new TarArchiveOutputStream(new GzipCompressorOutputStream(os))) {
+            writeZeroEntry(tout, "zeros.bin", uncompressedSize);
+        }
+        return bomb;
+    }
+
+    private static long directorySize(Path dir) throws IOException {
+        if (!Files.exists(dir)) {
+            return 0;
+        }
+        try (var paths = Files.walk(dir)) {
+            return paths.filter(Files::isRegularFile)
+                    .mapToLong(p -> {
+                        try {
+                            return Files.size(p);
+                        } catch (IOException e) {
+                            throw new RuntimeException(e);
+                        }
+                    })
+                    .sum();
+        }
+    }
+
+    @Test
+    void shouldRejectGzipBombOnUncompress(@TempDir Path tmp) throws IOException {
+        long uncompressed = 16L * 1024 * 1024;
+        long limit = 1024L * 1024;
+        Path bomb = gzipBomb(tmp, uncompressed);
+        assertTrue(Files.size(bomb) < uncompressed / 500, "Test archive should be highly compressed");
+
+        OrasException e = assertThrows(
+                OrasException.class,
+                () -> ArchiveUtils.uncompress(
+                        Files.newInputStream(bomb),
+                        Const.DEFAULT_BLOB_DIR_MEDIA_TYPE,
+                        ExtractionLimits.DEFAULT.withMaxBytes(limit)));
+        assertTrue(e.getMessage().contains("maximum uncompressed size"), e.getMessage());
+    }
+
+    @Test
+    void shouldRejectGzipBombOnUncompressUntar(@TempDir Path tmp) throws IOException {
+        long limit = 1024L * 1024;
+        Path bomb = gzipBomb(tmp, 16L * 1024 * 1024);
+        Path target = tmp.resolve("out");
+
+        assertThrows(
+                OrasException.class,
+                () -> ArchiveUtils.uncompressuntar(
+                        bomb, target, Const.DEFAULT_BLOB_DIR_MEDIA_TYPE, ExtractionLimits.DEFAULT.withMaxBytes(limit)));
+        assertTrue(directorySize(target) <= limit, "Nothing above the limit must be extracted");
+    }
+
+    @Test
+    void shouldRejectOversizedTarOnUntar(@TempDir Path tmp) throws IOException {
+        long limit = 1024L * 1024;
+        Path tar = tmp.resolve("big.tar");
+        try (TarArchiveOutputStream tout = new TarArchiveOutputStream(Files.newOutputStream(tar))) {
+            // Each entry fits alone so only a cumulative limit rejects the archive
+            for (int i = 0; i < 4; i++) {
+                writeZeroEntry(tout, "zeros-" + i + ".bin", limit / 2);
+            }
+        }
+        Path target = tmp.resolve("out");
+
+        OrasException e = assertThrows(
+                OrasException.class,
+                () -> ArchiveUtils.untar(
+                        Files.newInputStream(tar), target, ExtractionLimits.DEFAULT.withMaxBytes(limit)));
+        assertTrue(e.getMessage().contains("maximum uncompressed size"), e.getMessage());
+        assertTrue(directorySize(target) <= limit, "Nothing above the limit must be extracted");
+    }
+
+    @Test
+    void shouldRejectTooManyEntriesOnUntar(@TempDir Path tmp) throws IOException {
+        Path tar = tmp.resolve("many.tar");
+        try (TarArchiveOutputStream tout = new TarArchiveOutputStream(Files.newOutputStream(tar))) {
+            for (int i = 0; i < 20; i++) {
+                writeZeroEntry(tout, "empty-" + i, 0);
+            }
+        }
+        Path target = tmp.resolve("out");
+
+        OrasException e = assertThrows(
+                OrasException.class,
+                () -> ArchiveUtils.untar(
+                        Files.newInputStream(tar), target, ExtractionLimits.DEFAULT.withMaxEntries(10)));
+        assertTrue(e.getMessage().contains("maximum number of 10 entries"), e.getMessage());
+        try (var files = Files.list(target)) {
+            assertEquals(10, files.count());
+        }
+    }
+
+    @Test
+    void shouldExtractTarWithinLimits(@TempDir Path tmp) throws IOException {
+        Path tar = tmp.resolve("ok.tar");
+        try (TarArchiveOutputStream tout = new TarArchiveOutputStream(Files.newOutputStream(tar))) {
+            writeZeroEntry(tout, "a.bin", 1024);
+            writeZeroEntry(tout, "b.bin", 1024);
+        }
+        Path target = tmp.resolve("out");
+        ArchiveUtils.untar(Files.newInputStream(tar), target, ExtractionLimits.of(2048, 2));
+        assertEquals(2048, directorySize(target));
+    }
+
+    @Test
+    void shouldRejectZipBombOnUnzip(@TempDir Path tmp) throws IOException {
+        long limit = 1024L * 1024;
+        Path zip = tmp.resolve("bomb.zip");
+        try (ZipOutputStream zout = new ZipOutputStream(Files.newOutputStream(zip))) {
+            zout.putNextEntry(new ZipEntry("zeros.bin"));
+            byte[] buffer = new byte[64 * 1024];
+            for (long written = 0; written < 16L * 1024 * 1024; written += buffer.length) {
+                zout.write(buffer);
+            }
+            zout.closeEntry();
+        }
+        Path target = tmp.resolve("out");
+
+        OrasException e = assertThrows(
+                OrasException.class,
+                () -> ArchiveUtils.unzip(
+                        Files.newInputStream(zip), target, ExtractionLimits.DEFAULT.withMaxBytes(limit)));
+        assertTrue(e.getMessage().contains("maximum uncompressed size"), e.getMessage());
+        assertTrue(directorySize(target) <= limit, "Nothing above the limit must be extracted");
+    }
+
+    @Test
+    void shouldRejectTooManyEntriesOnUnzip(@TempDir Path tmp) throws IOException {
+        Path zip = tmp.resolve("many.zip");
+        try (ZipOutputStream zout = new ZipOutputStream(Files.newOutputStream(zip))) {
+            for (int i = 0; i < 20; i++) {
+                zout.putNextEntry(new ZipEntry("empty-" + i));
+                zout.closeEntry();
+            }
+        }
+        assertThrows(
+                OrasException.class,
+                () -> ArchiveUtils.unzip(
+                        Files.newInputStream(zip), tmp.resolve("out"), ExtractionLimits.DEFAULT.withMaxEntries(10)));
+    }
+
+    @Test
+    void shouldApplyLimitsToTarBackedOCILayout(@TempDir Path tmp) throws IOException {
+        Path tar = tmp.resolve("layout.tar");
+        try (TarArchiveOutputStream tout = new TarArchiveOutputStream(Files.newOutputStream(tar))) {
+            writeZeroEntry(tout, "large.bin", 2048);
+        }
+
+        assertThrows(
+                OrasException.class,
+                () -> OCILayout.Builder.builder()
+                        .defaults(tar)
+                        .withExtractionLimits(ExtractionLimits.DEFAULT.withMaxBytes(1024))
+                        .build());
+        assertThrows(
+                OrasException.class,
+                () -> OCILayout.Builder.builder()
+                        .withExtractionLimits(ExtractionLimits.DEFAULT.withMaxBytes(1024))
+                        .defaults(tar)
+                        .build());
+    }
+
+    @Test
+    void shouldValidateExtractionLimits() {
+        assertThrows(IllegalArgumentException.class, () -> ExtractionLimits.of(-1, 0));
+        assertThrows(IllegalArgumentException.class, () -> ExtractionLimits.of(0, -1));
+        assertEquals(ExtractionLimits.DEFAULT_MAX_BYTES, ExtractionLimits.DEFAULT.getMaxBytes());
+        assertEquals(ExtractionLimits.DEFAULT_MAX_ENTRIES, ExtractionLimits.DEFAULT.getMaxEntries());
+        assertEquals(0, ExtractionLimits.UNLIMITED.getMaxBytes());
+        assertEquals(42, ExtractionLimits.UNLIMITED.withMaxEntries(42).getMaxEntries());
     }
 }
