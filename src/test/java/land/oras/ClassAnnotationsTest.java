@@ -44,7 +44,7 @@ class ClassAnnotationsTest {
         Set<Class<?>> modelClasses = findAnnotatedClasses("land.oras");
 
         // Check number of classes
-        assertEquals(43, modelClasses.size());
+        assertEquals(44, modelClasses.size());
 
         // Check classes
         assertTrue(modelClasses.contains(Annotations.class));
@@ -72,7 +72,7 @@ class ClassAnnotationsTest {
         Set<Class<?>> modelClasses = findAnnotatedClasses("land.oras.auth");
 
         // Check number of classes
-        assertEquals(10, modelClasses.size());
+        assertEquals(11, modelClasses.size());
     }
 
     @Test

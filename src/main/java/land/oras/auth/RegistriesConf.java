@@ -625,6 +625,7 @@ public class RegistriesConf {
     /**
      * Nested Config class for configuration management.
      */
+    @OrasModel
     static class Config {
 
         /**
