@@ -28,6 +28,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -159,6 +160,11 @@ public final class Registry extends OCI<ContainerRef> {
      * Maximum number of pages to fetch during referrer listing (0 = unlimited).
      */
     private int referrerListMaxPages = 100;
+
+    /**
+     * Maximum number of pages to fetch during repository listing (0 = unlimited).
+     */
+    private int repositoryListMaxPages = 100;
 
     private ExtractionLimits extractionLimits = ExtractionLimits.DEFAULT;
 
@@ -380,6 +386,10 @@ public final class Registry extends OCI<ContainerRef> {
 
     private void setReferrerListMaxPages(int referrerListMaxPages) {
         this.referrerListMaxPages = referrerListMaxPages;
+    }
+
+    private void setRepositoryListMaxPages(int repositoryListMaxPages) {
+        this.repositoryListMaxPages = repositoryListMaxPages;
     }
 
     private void setExtractionLimits(ExtractionLimits extractionLimits) {
@@ -605,12 +615,38 @@ public final class Registry extends OCI<ContainerRef> {
             return asSecure().getRepositories();
         }
         ContainerRef ref = ContainerRef.parse("default").forRegistry(this);
-        URI uri = URI.create("%s://%s".formatted(getScheme(), ref.getRepositoriesPath(this)));
+        HttpClient.ResponseWrapper<String> response = getRepositoriesResponse(ref, null, null);
+        Repositories page = JsonUtils.fromJson(response.response(), Repositories.class);
+        String last = getLastParamFromLink(response);
+        if (last == null) {
+            return page;
+        }
+        // Follow pagination links, accumulating all repositories, guarded against unbounded loops.
+        List<String> allRepositories = new ArrayList<>(page.repositories());
+        Integer n = getNParamFromLink(response);
+        for (int pageNum = 1; last != null; pageNum++) {
+            if (repositoryListMaxPages > 0 && pageNum >= repositoryListMaxPages) {
+                throw new OrasException(
+                        "Repository listing exceeded %d pages: possible self-referential Link header from a rogue registry"
+                                .formatted(repositoryListMaxPages));
+            }
+            HttpClient.ResponseWrapper<String> nextResponse = getRepositoriesResponse(ref, n, last);
+            allRepositories.addAll(JsonUtils.fromJson(nextResponse.response(), Repositories.class)
+                    .repositories());
+            last = getLastParamFromLink(nextResponse);
+            n = getNParamFromLink(nextResponse);
+        }
+        return new Repositories(allRepositories);
+    }
+
+    private HttpClient.ResponseWrapper<String> getRepositoriesResponse(
+            ContainerRef ref, @Nullable Integer n, @Nullable String last) {
+        URI uri = URI.create("%s://%s".formatted(getScheme(), ref.getRepositoriesPath(this, n, last)));
         HttpClient.ResponseWrapper<String> response = client.get(
                 uri, Map.of(Const.ACCEPT_HEADER, Const.DEFAULT_JSON_MEDIA_TYPE), Scopes.of(ref), authProvider);
         logResponse(response);
         handleError(response);
-        return JsonUtils.fromJson(response.response(), Repositories.class);
+        return response;
     }
 
     @Override
@@ -1851,7 +1887,12 @@ public final class Registry extends OCI<ContainerRef> {
     private @Nullable Integer getNParamFromLink(HttpClient.ResponseWrapper<String> response) {
         Optional<String> n = getParamFromLink(response, Const.QUERY_PARAM_N);
         if (n.isPresent()) {
-            return Integer.parseInt(n.get());
+            try {
+                return Integer.parseInt(n.get());
+            } catch (NumberFormatException e) {
+                throw new OrasException("Invalid '%s' parameter in Link header: %s"
+                        .formatted(Const.QUERY_PARAM_N, response.headers().get(Const.LINK_HEADER.toLowerCase())));
+            }
         }
         return null;
     }
@@ -1878,7 +1919,13 @@ public final class Registry extends OCI<ContainerRef> {
         for (String p : query.split("&")) {
             int eq = p.indexOf('=');
             if (eq > 0 && param.equals(p.substring(0, eq))) {
-                return Optional.of(p.substring(eq + 1));
+                // Decode the value (for example a repository "library%2Falpine") since it is encoded again when
+                // building the URL of the next page
+                try {
+                    return Optional.of(URLDecoder.decode(p.substring(eq + 1), StandardCharsets.UTF_8));
+                } catch (IllegalArgumentException e) {
+                    throw new OrasException("Invalid '%s' parameter in Link header: %s".formatted(param, linkHeader));
+                }
             }
         }
 
@@ -1942,6 +1989,7 @@ public final class Registry extends OCI<ContainerRef> {
             this.registry.setMaxRetryDelayMs(registry.maxRetryDelayMs);
             this.registry.setTagListMaxPages(registry.tagListMaxPages);
             this.registry.setReferrerListMaxPages(registry.referrerListMaxPages);
+            this.registry.setRepositoryListMaxPages(registry.repositoryListMaxPages);
             this.registry.setExtractionLimits(registry.extractionLimits);
             this.registry.setContainersPolicy(registry.getContainersPolicy());
             this.registry.setRegistriesConf(registry.getRegistriesConf());
@@ -2197,6 +2245,17 @@ public final class Registry extends OCI<ContainerRef> {
          */
         public Builder withReferrerListMaxPages(int referrerListMaxPages) {
             registry.setReferrerListMaxPages(referrerListMaxPages);
+            return this;
+        }
+
+        /**
+         * Set the maximum number of pages fetched during a full repository listing (0 = unlimited).
+         *
+         * @param repositoryListMaxPages maximum number of pages (0 means unlimited)
+         * @return The builder
+         */
+        public Builder withRepositoryListMaxPages(int repositoryListMaxPages) {
+            registry.setRepositoryListMaxPages(repositoryListMaxPages);
             return this;
         }
 

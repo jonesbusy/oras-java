@@ -274,6 +274,30 @@ public final class ContainerRef extends Ref<ContainerRef> {
 
     /**
      * Return the catalog repositories URL
+     * @param target The target registry
+     * @param n The optional number of repositories to return, for pagination
+     * @param last The optional last repository, for pagination
+     * @return The catalog repositories URL
+     */
+    public String getRepositoriesPath(@Nullable Registry target, @Nullable Integer n, @Nullable String last) {
+        if (n == null && last == null) {
+            return getRepositoriesPath(target);
+        }
+        StringBuilder url = new StringBuilder(getRepositoriesPath(target)).append("?");
+        if (n != null) {
+            url.append("n=").append(n);
+        }
+        if (last != null) {
+            if (n != null) {
+                url.append("&");
+            }
+            url.append("last=").append(URLEncoder.encode(last, StandardCharsets.UTF_8));
+        }
+        return url.toString();
+    }
+
+    /**
+     * Return the catalog repositories URL
      * @return The tag URL
      */
     public String getRepositoriesPath() {

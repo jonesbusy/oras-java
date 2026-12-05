@@ -460,7 +460,7 @@ public abstract sealed class OCI<T extends Ref<@NonNull T>> permits Registry, OC
     public abstract Tags getTags(T ref, int n, @Nullable String last);
 
     /**
-     * Get the tags for a ref
+     * Get the repositories, following the pagination links of the registry if any
      * @return The repositories
      */
     public abstract Repositories getRepositories();

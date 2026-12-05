@@ -326,6 +326,14 @@ class ContainerRefTest {
                         Registry.builder().withRegistry("foo.io").build()));
         assertEquals("registry-1.docker.io/v2/library/alpine/tags/list", containerRef.getTagsPath());
         assertEquals("registry-1.docker.io/v2/_catalog", containerRef.getRepositoriesPath());
+        assertEquals("registry-1.docker.io/v2/_catalog", containerRef.getRepositoriesPath(null, null, null));
+        assertEquals("registry-1.docker.io/v2/_catalog?n=10", containerRef.getRepositoriesPath(null, 10, null));
+        assertEquals(
+                "registry-1.docker.io/v2/_catalog?last=library%2Falpine",
+                containerRef.getRepositoriesPath(null, null, "library/alpine"));
+        assertEquals(
+                "registry-1.docker.io/v2/_catalog?n=10&last=library%2Falpine",
+                containerRef.getRepositoriesPath(null, 10, "library/alpine"));
         assertEquals("library", containerRef.getNamespace());
         assertEquals("alpine", containerRef.getRepository());
         assertEquals("latest", containerRef.getTag());
