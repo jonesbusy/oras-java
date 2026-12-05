@@ -218,6 +218,50 @@ class OCILayoutTest {
     }
 
     @Test
+    void shouldPaginateTags() throws IOException {
+        Path ociLayoutPath = layoutPath.resolve("shouldPaginateTags");
+        Path artifactPath = blobDir.resolve("shouldPaginateTags.txt");
+        Files.writeString(artifactPath, "hi");
+
+        OCILayout ociLayout =
+                OCILayout.Builder.builder().defaults(ociLayoutPath).build();
+        for (String tag : List.of("v1", "v2", "v3", "v4", "v5")) {
+            ociLayout.pushArtifact(
+                    LayoutRef.parse("%s:%s".formatted(ociLayoutPath, tag)),
+                    ArtifactType.from("foo/bar"),
+                    Annotations.ofManifest(Map.of("tag", tag)),
+                    LocalPath.of(artifactPath, "text/plain"));
+        }
+        LayoutRef layoutRef = LayoutRef.parse(ociLayoutPath.toString());
+
+        Tags page1 = ociLayout.getTags(layoutRef, 2, null);
+        assertEquals(List.of("v1", "v2"), page1.tags());
+        assertEquals("v2", page1.last());
+        assertEquals(2, page1.n());
+
+        Tags page2 = ociLayout.getTags(layoutRef, 2, page1.last());
+        assertEquals(List.of("v3", "v4"), page2.tags());
+        assertEquals("v4", page2.last());
+
+        // Last page
+        Tags page3 = ociLayout.getTags(layoutRef, 2, page2.last());
+        assertEquals(List.of("v5"), page3.tags());
+        assertNull(page3.last());
+        assertNull(page3.n());
+
+        // A page ending exactly on the last tag has no next page
+        assertNull(ociLayout.getTags(layoutRef, 3, "v2").last());
+        assertEquals(List.of(), ociLayout.getTags(layoutRef, 2, "v5").tags());
+
+        // n <= 0 returns all the remaining tags
+        assertEquals(
+                List.of("v3", "v4", "v5"), ociLayout.getTags(layoutRef, 0, "v2").tags());
+        assertEquals(
+                List.of("v1", "v2", "v3", "v4", "v5"),
+                ociLayout.getTags(layoutRef, -1, null).tags());
+    }
+
+    @Test
     void shouldThrowIfLastTagInvalid() throws Exception {
         Path extractDir1 = extractDir.resolve("shouldListTags");
         Files.createDirectory(extractDir1);

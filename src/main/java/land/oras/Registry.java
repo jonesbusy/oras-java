@@ -545,51 +545,45 @@ public final class Registry extends OCI<ContainerRef> {
 
     @Override
     public Tags getTags(ContainerRef containerRef) {
-        ContainerRef ref = containerRef.forRegistry(this).checkBlocked(this);
-        if (ref.isInsecure(this) && !this.isInsecure()) {
-            return copyForNewTransport(ref.getRegistry(), true).getTags(ref);
-        }
-        if (!ref.isInsecure(this) && this.isInsecure()) {
-            return copyForNewTransport(ref.getRegistry(), false).getTags(ref);
-        }
-        URI uri = URI.create("%s://%s".formatted(getScheme(), ref.getTagsPath(this)));
-        HttpClient.ResponseWrapper<String> response = client.get(
-                uri, Map.of(Const.ACCEPT_HEADER, Const.DEFAULT_JSON_MEDIA_TYPE), Scopes.of(ref), authProvider);
-        logResponse(response);
-        handleError(response);
-        Tags page = JsonUtils.fromJson(response.response(), Tags.class)
-                .withLast(getLastParamFromLink(response))
-                .withN(getNParamFromLink(response));
-        if (page.last() == null) {
-            return page;
-        }
-        // Follow pagination links, accumulating all tags, guarded against unbounded loops.
-        List<String> allTags = new ArrayList<>(page.tags());
-        String last = page.last();
-        Integer n = page.n();
-        for (int pageNum = 1; last != null; pageNum++) {
-            if (tagListMaxPages > 0 && pageNum >= tagListMaxPages) {
-                throw new OrasException(
-                        "Tag listing exceeded %d pages: possible self-referential Link header from a rogue registry"
-                                .formatted(tagListMaxPages));
-            }
-
-            Tags nextPage = getTags(ref, n == null ? Integer.MAX_VALUE : n, last);
-            allTags.addAll(nextPage.tags());
-            last = nextPage.last();
-        }
-        return new Tags(page.name(), allTags);
+        return getTags(containerRef, 0, null);
     }
 
     @Override
     public Tags getTags(ContainerRef containerRef, int n, @Nullable String last) {
         ContainerRef ref = containerRef.forRegistry(this).checkBlocked(this);
         if (ref.isInsecure(this) && !this.isInsecure()) {
-            return copyForNewTransport(ref.getRegistry(), true).getTags(ref);
+            return copyForNewTransport(ref.getRegistry(), true).getTags(ref, n, last);
         }
         if (!ref.isInsecure(this) && this.isInsecure()) {
-            return copyForNewTransport(ref.getRegistry(), false).getTags(ref);
+            return copyForNewTransport(ref.getRegistry(), false).getTags(ref, n, last);
         }
+        if (n > 0) {
+            return getTagsPage(ref, n, last);
+        }
+        // n <= 0 means no limit, so omit it (a registry must answer n=0 with an empty list) and follow the
+        // pagination links from last, accumulating all tags, guarded against unbounded loops.
+        Tags page = getTagsPage(ref, null, last);
+        if (page.last() == null) {
+            return page;
+        }
+        List<String> allTags = new ArrayList<>(page.tags());
+        String nextLast = page.last();
+        Integer nextN = page.n();
+        for (int pageNum = 1; nextLast != null; pageNum++) {
+            if (tagListMaxPages > 0 && pageNum >= tagListMaxPages) {
+                throw new OrasException(
+                        "Tag listing exceeded %d pages: possible self-referential Link header from a rogue registry"
+                                .formatted(tagListMaxPages));
+            }
+            Tags nextPage = getTagsPage(ref, nextN, nextLast);
+            allTags.addAll(nextPage.tags());
+            nextLast = nextPage.last();
+            nextN = nextPage.n();
+        }
+        return new Tags(page.name(), allTags);
+    }
+
+    private Tags getTagsPage(ContainerRef ref, @Nullable Integer n, @Nullable String last) {
         URI uri = URI.create("%s://%s".formatted(getScheme(), ref.getTagsPath(this, n, last)));
         HttpClient.ResponseWrapper<String> response = client.get(
                 uri, Map.of(Const.ACCEPT_HEADER, Const.DEFAULT_JSON_MEDIA_TYPE), Scopes.of(ref), authProvider);

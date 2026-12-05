@@ -20,10 +20,14 @@
 
 package land.oras.utils;
 
+import java.io.OutputStream;
 import java.io.StringWriter;
 import java.math.BigInteger;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
@@ -138,6 +142,26 @@ public final class TlsUtils {
             return writer.toString();
         } catch (Exception e) {
             throw new RuntimeException("Failed to convert to PEM", e);
+        }
+    }
+
+    /**
+     * Write a PKCS12 key store holding a private key and its certificate chain.
+     * @param path The path of the key store to write
+     * @param password The password of the key store and of the key
+     * @param privateKey The private key
+     * @param chain The certificate chain of the key, starting with its own certificate
+     */
+    public static void writeKeyStore(Path path, String password, PrivateKey privateKey, X509Certificate... chain) {
+        try {
+            KeyStore keyStore = KeyStore.getInstance("PKCS12");
+            keyStore.load(null, null);
+            keyStore.setKeyEntry("server", privateKey, password.toCharArray(), chain);
+            try (OutputStream outputStream = Files.newOutputStream(path)) {
+                keyStore.store(outputStream, password.toCharArray());
+            }
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to write key store", e);
         }
     }
 }

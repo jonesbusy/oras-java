@@ -472,8 +472,16 @@ public final class OCILayout extends OCI<LayoutRef> {
             if (lastIndex == -1) {
                 throw new OrasException("Last tag not found: %s".formatted(last));
             }
+            startIndex = lastIndex + 1;
         }
-        return new Tags(name, tags.stream().skip(startIndex).limit(n).toList());
+        List<String> page =
+                tags.stream().skip(startIndex).limit(n > 0 ? n : Long.MAX_VALUE).toList();
+        Tags tagsPage = new Tags(name, page);
+        if (startIndex + page.size() < tags.size()) {
+            // More tags remain, like a registry returning a Link header for the next page
+            return tagsPage.withLast(page.get(page.size() - 1)).withN(n);
+        }
+        return tagsPage;
     }
 
     @Override
