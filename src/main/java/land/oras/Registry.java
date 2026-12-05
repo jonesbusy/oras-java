@@ -653,7 +653,7 @@ public final class Registry extends OCI<ContainerRef> {
             handleError(nextResponse);
             Referrers nextPage = JsonUtils.fromJson(nextResponse.response(), Referrers.class);
             allManifests.addAll(nextPage.getManifests());
-            last = getLastParamFromLink(response);
+            last = getLastParamFromLink(nextResponse);
         }
         return Referrers.from(allManifests);
     }

@@ -2188,6 +2188,66 @@ class RegistryWireMockTest {
     }
 
     @Test
+    void shouldFollowReferrerListPagination(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        String digest = "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+        String referrersPath = "/v2/library/artifact-text/referrers/" + digest;
+        String digestA = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        String digestB = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        String digestC = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+        String page = """
+                {"mediaType":"application/vnd.oci.image.index.v1+json","manifests":\
+                [{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"%s","size":1}]}""";
+
+        // Three pages: the first two link to the next one, the last one has no Link header
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(referrersPath))
+                .withQueryParam("last", WireMock.absent())
+                .willReturn(WireMock.aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/vnd.oci.image.index.v1+json")
+                        .withHeader("Link", "<" + referrersPath + "?last=" + digestA + ">; rel=\"next\"")
+                        .withBody(page.formatted(digestA))));
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(referrersPath))
+                .withQueryParam("last", WireMock.equalTo(digestA))
+                .willReturn(WireMock.aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/vnd.oci.image.index.v1+json")
+                        .withHeader("Link", "<" + referrersPath + "?last=" + digestB + ">; rel=\"next\"")
+                        .withBody(page.formatted(digestB))));
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(referrersPath))
+                .withQueryParam("last", WireMock.equalTo(digestB))
+                .willReturn(WireMock.aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/vnd.oci.image.index.v1+json")
+                        .withBody(page.formatted(digestC))));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+
+        ContainerRef ref = ContainerRef.parse("%s/library/artifact-text"
+                        .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")))
+                .withDigest(digest);
+
+        Referrers referrers = registry.getReferrers(ref, null);
+        assertEquals(
+                List.of(digestA, digestB, digestC),
+                referrers.getManifests().stream()
+                        .map(ManifestDescriptor::getDigest)
+                        .toList());
+        wireMock.verifyThat(
+                1,
+                WireMock.getRequestedFor(WireMock.urlPathEqualTo(referrersPath))
+                        .withQueryParam("last", WireMock.equalTo(digestA)));
+        wireMock.verifyThat(
+                1,
+                WireMock.getRequestedFor(WireMock.urlPathEqualTo(referrersPath))
+                        .withQueryParam("last", WireMock.equalTo(digestB)));
+    }
+
+    @Test
     void shouldFallbackToReferrersTagSchemaWhenReferrersApiUnavailable(WireMockRuntimeInfo wmRuntimeInfo) {
 
         String digest = "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
