@@ -25,7 +25,7 @@ package land.oras.utils;
  */
 public final class TestImages {
 
-    public static final String ZOT = "ghcr.io/project-zot/zot-minimal:v2.1.23";
+    public static final String ZOT = "ghcr.io/project-zot/zot-minimal:v2.1.24";
 
     private TestImages() {}
 }
