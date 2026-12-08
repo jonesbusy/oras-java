@@ -46,7 +46,7 @@ class BearerTokenProviderTest {
     @Test
     void identityShouldDependOnTheTokenValueAndNeverLeakIt() {
         BearerTokenProvider noToken = new BearerTokenProvider();
-        assertEquals("BEARER:none", noToken.getIdentity(containerRef));
+        assertEquals(AuthScheme.BEARER.name(), noToken.getIdentity(containerRef));
 
         BearerTokenProvider tokenA = new BearerTokenProvider("secret-token-a");
         BearerTokenProvider sameTokenA = new BearerTokenProvider("secret-token-a");

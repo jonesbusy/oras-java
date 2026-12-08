@@ -21,6 +21,8 @@
 package land.oras.auth;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
@@ -99,8 +101,31 @@ class AuthStoreAuthenticationProviderTest {
 
         AuthStoreAuthenticationProvider authProvider = new AuthStoreAuthenticationProvider(mockAuthStore);
 
-        assertEquals("BASIC:alice", authProvider.getIdentity(alpine));
-        assertEquals("BASIC:bob", authProvider.getIdentity(busybox));
+        assertNotEquals(authProvider.getIdentity(alpine), authProvider.getIdentity(busybox));
+        assertEquals(
+                new UsernamePasswordProvider("alice", "alice-pass").getIdentity(alpine),
+                authProvider.getIdentity(alpine),
+                "Stored credential should resolve to the same identity as the equivalent static provider");
+        assertEquals(
+                new UsernamePasswordProvider("bob", "bob-pass").getIdentity(busybox),
+                authProvider.getIdentity(busybox));
+    }
+
+    @Test
+    void identityShouldDifferForStoredCredentialsSharingAUsername() {
+        ContainerRef alpine = ContainerRef.parse("%s/%s".formatted(REGISTRY, "alpine"));
+        ContainerRef busybox = ContainerRef.parse("%s/%s".formatted(REGISTRY, "busybox"));
+
+        doReturn(new Credential("AWS", "token-1")).when(mockAuthStore).get(alpine);
+        doReturn(new Credential("AWS", "token-2")).when(mockAuthStore).get(busybox);
+
+        AuthStoreAuthenticationProvider authProvider = new AuthStoreAuthenticationProvider(mockAuthStore);
+
+        assertNotEquals(
+                authProvider.getIdentity(alpine),
+                authProvider.getIdentity(busybox),
+                "Same username with a different password is a different identity");
+        assertFalse(authProvider.getIdentity(alpine).contains("token-1"), "Identity must never contain the password");
     }
 
     @Test
@@ -110,6 +135,7 @@ class AuthStoreAuthenticationProviderTest {
         AuthStoreAuthenticationProvider authProvider = new AuthStoreAuthenticationProvider(mockAuthStore);
 
         assertEquals(
-                "BASIC:anonymous", authProvider.getIdentity(ContainerRef.parse("%s/%s".formatted(REGISTRY, "alpine"))));
+                AuthScheme.BASIC.name(),
+                authProvider.getIdentity(ContainerRef.parse("%s/%s".formatted(REGISTRY, "alpine"))));
     }
 }

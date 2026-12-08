@@ -54,6 +54,7 @@ import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.time.ZonedDateTime;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -543,6 +544,73 @@ class RegistryWireMockTest {
         } finally {
             foreignToken.stop();
         }
+    }
+
+    /**
+     * Two credentials with the same username but different passwords (e.g. ECR "AWS", ACR
+     * "00000000-0000-0000-0000-000000000000", GCR "_json_key") must never share cached bearer tokens.
+     */
+    @Test
+    void shouldNotReuseTokenAcrossCredentialsSharingAUsername(WireMockRuntimeInfo wmRuntimeInfo) {
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        String repo = "same-username-token-isolation";
+        String tagsPath = "/v2/library/%s/tags/list".formatted(repo);
+        String challenge =
+                "Bearer realm=\"http://localhost:%d/token\",service=\"localhost\",scope=\"repository:library/%s:pull\""
+                        .formatted(wmRuntimeInfo.getHttpPort(), repo);
+
+        // Each token only grants access to its own view
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(tagsPath))
+                .atPriority(1)
+                .withHeader(Const.AUTHORIZATION_HEADER, equalTo("Bearer token-a"))
+                .willReturn(WireMock.okJson(JsonUtils.toJson(new Tags(repo, List.of("from-a"))))));
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(tagsPath))
+                .atPriority(1)
+                .withHeader(Const.AUTHORIZATION_HEADER, equalTo("Bearer token-b"))
+                .willReturn(WireMock.okJson(JsonUtils.toJson(new Tags(repo, List.of("from-b"))))));
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(tagsPath))
+                .atPriority(5)
+                .willReturn(WireMock.unauthorized().withHeader(Const.WWW_AUTHENTICATE_HEADER, challenge)));
+
+        // The token endpoint mints a distinct token per credential
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo("/token"))
+                .withHeader(Const.AUTHORIZATION_HEADER, equalTo(basic("ci", "pass-a")))
+                .willReturn(WireMock.okJson(JsonUtils.toJson(
+                        new HttpClient.TokenResponse("token-a", null, null, 300, ZonedDateTime.now())))));
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo("/token"))
+                .withHeader(Const.AUTHORIZATION_HEADER, equalTo(basic("ci", "pass-b")))
+                .willReturn(WireMock.okJson(JsonUtils.toJson(
+                        new HttpClient.TokenResponse("token-b", null, null, 300, ZonedDateTime.now())))));
+
+        ContainerRef ref = ContainerRef.parse("localhost:%d/library/%s".formatted(wmRuntimeInfo.getHttpPort(), repo));
+        Registry registryA = Registry.Builder.builder()
+                .withAuthProvider(new UsernamePasswordProvider("ci", "pass-a"))
+                .withInsecure(true)
+                .build();
+        Registry registryB = Registry.Builder.builder()
+                .withAuthProvider(new UsernamePasswordProvider("ci", "pass-b"))
+                .withInsecure(true)
+                .build();
+
+        assertEquals(List.of("from-a"), registryA.getTags(ref).tags());
+        assertEquals(
+                List.of("from-b"),
+                registryB.getTags(ref).tags(),
+                "Registry B must not be served the token minted for registry A's credential");
+        wireMock.verify(
+                1,
+                WireMock.getRequestedFor(WireMock.urlPathEqualTo("/token"))
+                        .withHeader(Const.AUTHORIZATION_HEADER, equalTo(basic("ci", "pass-b"))));
+        // Only registry A ever presents token A
+        wireMock.verify(
+                1,
+                WireMock.getRequestedFor(WireMock.urlPathEqualTo(tagsPath))
+                        .withHeader(Const.AUTHORIZATION_HEADER, equalTo("Bearer token-a")));
+    }
+
+    private static String basic(String username, String password) {
+        return "Basic "
+                + Base64.getEncoder().encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
     }
 
     @Test

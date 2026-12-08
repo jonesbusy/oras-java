@@ -45,11 +45,17 @@ public interface AuthProvider {
 
     /**
      * Get an opaque identity marker for the credentials this provider resolves for the given registry. This marker is
-     * used to key {@link TokenCache} entries alongside the requested {@link Scopes}
+     * used to key {@link TokenCache} entries alongside the requested {@link Scopes}, so two providers sending different
+     * credentials must return different markers. The default fingerprints the auth header; override it when computing
+     * the header is costly or has side effects.
      * @param registry The registry
-     * @return A non-null identity marker
+     * @return A non-null identity marker, never containing the raw secret
      */
     default String getIdentity(ContainerRef registry) {
-        return getAuthScheme().name();
+        String header = getAuthHeader(registry);
+        if (header == null) {
+            return getAuthScheme().name();
+        }
+        return getAuthScheme().name() + ":" + TokenCache.fingerprint(header);
     }
 }

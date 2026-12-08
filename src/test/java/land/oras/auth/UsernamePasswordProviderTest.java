@@ -52,20 +52,29 @@ class UsernamePasswordProviderTest {
     }
 
     @Test
-    void identityShouldDependOnUsernameOnlyAndNeverLeakThePassword() {
+    void identityShouldDependOnUsernameAndPasswordAndNeverLeakThePassword() {
         ContainerRef registry = ContainerRef.parse("localhost:5000/foo");
-        AbstractUsernamePasswordProvider user = new UsernamePasswordProvider("user", "pass");
-        AbstractUsernamePasswordProvider sameUserOtherPassword = new UsernamePasswordProvider("user", "other-pass");
-        AbstractUsernamePasswordProvider otherUser = new UsernamePasswordProvider("other-user", "pass");
+        AbstractUsernamePasswordProvider user = new UsernamePasswordProvider("user", "secret-a");
+        AbstractUsernamePasswordProvider sameCredential = new UsernamePasswordProvider("user", "secret-a");
+        AbstractUsernamePasswordProvider sameUserOtherPassword = new UsernamePasswordProvider("user", "secret-b");
+        AbstractUsernamePasswordProvider otherUser = new UsernamePasswordProvider("other-user", "secret-a");
 
         assertEquals(
                 user.getIdentity(registry),
+                sameCredential.getIdentity(registry),
+                "Same credential should yield the same identity");
+        assertNotEquals(
+                user.getIdentity(registry),
                 sameUserOtherPassword.getIdentity(registry),
-                "Identity should not depend on the password");
+                "Same username with a different password is a different identity");
         assertNotEquals(
                 user.getIdentity(registry),
                 otherUser.getIdentity(registry),
                 "Different usernames are different identities");
-        assertFalse(user.getIdentity(registry).contains("pass"), "Identity must never contain the raw password");
+        assertEquals(
+                user.getIdentity(registry),
+                user.getIdentity(ContainerRef.parse("docker.io/bar")),
+                "Identity of a static credential should not depend on the target");
+        assertFalse(user.getIdentity(registry).contains("secret-a"), "Identity must never contain the raw password");
     }
 }

@@ -26,7 +26,13 @@ import com.github.benmanes.caffeine.cache.Expiry;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.binder.cache.CaffeineCacheMetrics;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.SecureRandom;
+import java.util.HexFormat;
 import java.util.concurrent.TimeUnit;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -94,6 +100,13 @@ public final class TokenCache {
     /**
      * Cache for storing service information based on the service URL. This is used to avoid redundant
      */
+    /**
+     * Per-JVM key used to fingerprint credentials. Fingerprints only need to be stable for the lifetime of this cache
+     */
+    private static final String FINGERPRINT_ALGORITHM = "HmacSHA256";
+
+    private static final SecretKeySpec FINGERPRINT_KEY = newFingerprintKey();
+
     private static final Cache<String, String> SERVICE_CACHE =
             Caffeine.newBuilder().maximumSize(MAX_CACHE_SIZE).build();
 
@@ -192,5 +205,28 @@ public final class TokenCache {
             return TimeUnit.SECONDS.toNanos(60);
         }
         return TimeUnit.SECONDS.toNanos(token.expires_in());
+    }
+
+    /**
+     * Fingerprint a secret (e.g. an auth header) with HMAC-SHA256 under a random per-JVM key. The result tells
+     * credentials apart in cache keys, yet cannot be brute-forced offline from a log to recover a weak password.
+     * @param secret The secret
+     * @return The hex encoded fingerprint (128 bits)
+     */
+    static String fingerprint(String secret) {
+        try {
+            Mac mac = Mac.getInstance(FINGERPRINT_ALGORITHM);
+            mac.init(FINGERPRINT_KEY);
+            byte[] hash = mac.doFinal(secret.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash, 0, 16);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("Unable to compute credential fingerprint", e);
+        }
+    }
+
+    private static SecretKeySpec newFingerprintKey() {
+        byte[] key = new byte[32];
+        new SecureRandom().nextBytes(key);
+        return new SecretKeySpec(key, FINGERPRINT_ALGORITHM);
     }
 }

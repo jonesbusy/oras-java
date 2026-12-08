@@ -22,6 +22,8 @@ package land.oras.auth;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -130,6 +132,13 @@ class TokenCacheTest {
      * request for the exact same scope, but resolved with real credentials, must NOT be served that stale anonymous
      * token from the cache — it must be treated as a cache miss so the caller falls back to its own AuthProvider.
      */
+    @Test
+    void fingerprintShouldBeStableDistinctAndNotLeakTheSecret() {
+        assertEquals(TokenCache.fingerprint("Basic dXNlcjpwYXNz"), TokenCache.fingerprint("Basic dXNlcjpwYXNz"));
+        assertNotEquals(TokenCache.fingerprint("Basic dXNlcjpwYXNz"), TokenCache.fingerprint("Basic dXNlcjpvdGhlcg=="));
+        assertFalse(TokenCache.fingerprint("Basic dXNlcjpwYXNz").contains("dXNlcjpwYXNz"));
+    }
+
     @Test
     void shouldNotServeATokenCachedForOneIdentityToADifferentIdentity() {
         ContainerRef containerRef = ContainerRef.parse("docker.io/library/jenkins-common-configuration:main");
