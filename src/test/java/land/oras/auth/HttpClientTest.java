@@ -30,6 +30,9 @@ import java.net.URI;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import land.oras.ContainerRef;
+import land.oras.Registry;
 import land.oras.exception.OrasException;
 import land.oras.utils.TlsUtils;
 import org.junit.jupiter.api.Test;
@@ -281,5 +284,35 @@ class HttpClientTest {
         assertDoesNotThrow(() -> HttpClient.Builder.builder()
                 .withCaContent(ROOT_CA_PEM + ISSUING_CA_PEM)
                 .build());
+    }
+
+    @Test
+    void shouldOnlyKeepPerHostCredentialsForAReferenceRewrittenToAnotherRegistry(@TempDir Path dir) throws IOException {
+        Path conf = dir.resolve("registries.conf");
+        // language=toml
+        Files.writeString(conf, """
+                [[registry]]
+                prefix = "a.example.com"
+                location = "b.example.com"
+                """);
+        Registry registry = Registry.builder()
+                .withRegistriesConf(RegistriesConf.newConf(List.of(conf)))
+                .build();
+        ContainerRef rewritten = ContainerRef.parse("a.example.com/app").forRegistry(registry);
+        ContainerRef direct = ContainerRef.parse("b.example.com/app");
+
+        AuthProvider basic = new UsernamePasswordProvider("user", "pass");
+        AuthProvider bearer = new BearerTokenProvider("token");
+        AuthProvider store = new AuthStoreAuthenticationProvider(AuthStore.newStore(List.of()));
+        AuthProvider none = new NoAuthProvider();
+
+        assertInstanceOf(NoAuthProvider.class, HttpClient.scopedToRequestedRegistry(rewritten, basic));
+        assertInstanceOf(NoAuthProvider.class, HttpClient.scopedToRequestedRegistry(rewritten, bearer));
+        assertSame(store, HttpClient.scopedToRequestedRegistry(rewritten, store), "Looked up per host");
+        assertSame(none, HttpClient.scopedToRequestedRegistry(rewritten, none));
+        assertSame(
+                basic,
+                HttpClient.scopedToRequestedRegistry(direct, basic),
+                "A registry the caller referenced keeps the static credential");
     }
 }

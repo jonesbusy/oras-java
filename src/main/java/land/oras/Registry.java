@@ -1797,9 +1797,13 @@ public final class Registry extends OCI<ContainerRef> {
         String effectiveRegistry = containerRef.getEffectiveRegistry(this);
         ContainerRef effectiveRef = containerRef.forRegistry(effectiveRegistry);
         String scope = effectiveRef.toString().replaceFirst("(:[^/@]+)?(@[^/]+)?$", "");
-        ContainerRef digestRef = effectiveRef.withDigest(digest);
+        // Resolve from the caller's reference so the lookup keeps the prefix rewrite (path and credential scoping)
         PolicyContext context = new PolicyContext(
-                Transport.DOCKER, scope, digest, effectiveRef.toString(), () -> fetchSigstoreBundles(digestRef));
+                Transport.DOCKER,
+                scope,
+                digest,
+                effectiveRef.toString(),
+                () -> fetchSigstoreBundles(containerRef.forRegistry(this).withDigest(digest)));
         containersPolicy.verify(context);
     }
 

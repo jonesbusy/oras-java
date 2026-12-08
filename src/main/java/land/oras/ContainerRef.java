@@ -24,6 +24,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -86,6 +87,13 @@ public final class ContainerRef extends Ref<ContainerRef> {
     private final boolean unqualified;
 
     /**
+     * The registry the caller referenced when a registries.conf prefix rewrite moved this reference to another
+     * registry, or {@code null}. It is request metadata rather than part of the reference, so it is not included in
+     * {@link #equals(Object)}, {@link #hashCode()} or {@link #toString()}.
+     */
+    private final @Nullable String rewrittenFrom;
+
+    /**
      * Private constructor
      * @param registry The registry where the container is stored.
      * @param unqualified Whether the container reference is unqualified without registry
@@ -93,6 +101,7 @@ public final class ContainerRef extends Ref<ContainerRef> {
      * @param repository The repository where the container is stored
      * @param tag The tag of the container.
      * @param digest The digest of the container.
+     * @param rewrittenFrom The registry the caller referenced before a prefix rewrite to another registry
      */
     private ContainerRef(
             String registry,
@@ -100,13 +109,15 @@ public final class ContainerRef extends Ref<ContainerRef> {
             @Nullable String namespace,
             String repository,
             @Nullable String tag,
-            @Nullable String digest) {
+            @Nullable String digest,
+            @Nullable String rewrittenFrom) {
         super(tag);
         this.unqualified = unqualified;
         this.registry = registry;
         this.namespace = namespace;
         this.repository = repository;
         this.digest = digest;
+        this.rewrittenFrom = rewrittenFrom;
     }
 
     /**
@@ -213,7 +224,7 @@ public final class ContainerRef extends Ref<ContainerRef> {
     @Override
     public ContainerRef withDigest(String digest) {
         // Ensure to set tag to null when setting digest
-        return new ContainerRef(registry, unqualified, namespace, repository, null, digest);
+        return new ContainerRef(registry, unqualified, namespace, repository, null, digest, rewrittenFrom);
     }
 
     /**
@@ -222,7 +233,7 @@ public final class ContainerRef extends Ref<ContainerRef> {
      * @return The container reference with the given tag
      */
     public ContainerRef withTag(String tag) {
-        return new ContainerRef(registry, unqualified, namespace, repository, tag, digest);
+        return new ContainerRef(registry, unqualified, namespace, repository, tag, digest, rewrittenFrom);
     }
 
     /**
@@ -237,7 +248,7 @@ public final class ContainerRef extends Ref<ContainerRef> {
         }
         String fallbackTag = "%s-%s"
                 .formatted(SupportedAlgorithm.fromDigest(digest).getPrefix(), SupportedAlgorithm.getDigest(digest));
-        return new ContainerRef(registry, unqualified, namespace, repository, fallbackTag, null);
+        return new ContainerRef(registry, unqualified, namespace, repository, fallbackTag, null, rewrittenFrom);
     }
 
     @Override
@@ -520,7 +531,7 @@ public final class ContainerRef extends Ref<ContainerRef> {
             SupportedAlgorithm.fromDigest(digest);
         }
 
-        return new ContainerRef(registry, unqualified, namespace, repository, tag, digest);
+        return new ContainerRef(registry, unqualified, namespace, repository, tag, digest, null);
     }
 
     /**
@@ -557,7 +568,7 @@ public final class ContainerRef extends Ref<ContainerRef> {
      * @return The container reference
      */
     public ContainerRef forRegistry(String registry) {
-        return new ContainerRef(registry, false, namespace, repository, tag, digest);
+        return new ContainerRef(registry, false, namespace, repository, tag, digest, rewrittenFromFor(registry));
     }
 
     /**
@@ -669,18 +680,64 @@ public final class ContainerRef extends Ref<ContainerRef> {
                     "The container reference {} was created without a registry. Will try to resolve using unqualified-search-registries in order",
                     this);
             return new ContainerRef(
-                    determineFirstUnqualifiedSearchRegistry(registry), false, namespace, repository, tag, digest);
+                    determineFirstUnqualifiedSearchRegistry(registry), false, namespace, repository, tag, digest, null);
         }
         if (registry.getRegistry() == null) {
-            return registry.getRegistriesConf().rewrite(this);
+            ContainerRef rewritten = registry.getRegistriesConf().rewrite(this);
+            if (isSameRegistry(this.registry, rewritten.registry)) {
+                return rewritten;
+            }
+            LOG.debug("Prefix rewrite moved {} to another registry: {}", this, rewritten);
+            return new ContainerRef(
+                    rewritten.registry,
+                    rewritten.unqualified,
+                    rewritten.namespace,
+                    rewritten.repository,
+                    rewritten.tag,
+                    rewritten.digest,
+                    rewrittenFrom != null ? rewrittenFrom : this.registry);
         }
+        String pinnedRegistry = Objects.requireNonNull(registry.getRegistry());
         return new ContainerRef(
-                registry.getRegistry(),
+                pinnedRegistry,
                 false, // not unqualified if registry is set
                 namespace,
                 repository,
                 tag,
-                digest);
+                digest,
+                rewrittenFromFor(pinnedRegistry));
+    }
+
+    /**
+     * Get the registry the caller referenced when a registries.conf prefix rewrite moved this reference to another
+     * registry. Credentials that are not looked up per host are not sent to the rewritten registry, as with
+     * containers/image.
+     * @return The referenced registry, or {@code null} if no prefix rewrite changed the registry
+     */
+    public @Nullable String getRewrittenFrom() {
+        return rewrittenFrom;
+    }
+
+    /**
+     * Keep the rewrite origin only while the reference still points at the same registry
+     */
+    private @Nullable String rewrittenFromFor(String newRegistry) {
+        return rewrittenFrom != null && isSameRegistry(registry, newRegistry) ? rewrittenFrom : null;
+    }
+
+    /**
+     * Compare registries the way containers/image compares domains, treating the Docker Hub host names as one
+     */
+    private static boolean isSameRegistry(String registry, String other) {
+        return normalizeRegistry(registry).equals(normalizeRegistry(other));
+    }
+
+    private static String normalizeRegistry(String registry) {
+        String lower = registry.toLowerCase(Locale.ROOT);
+        return switch (lower) {
+            case "index.docker.io", "registry-1.docker.io" -> Const.DEFAULT_REGISTRY;
+            default -> lower;
+        };
     }
 
     private String determineFirstUnqualifiedSearchRegistry(Registry registry) {

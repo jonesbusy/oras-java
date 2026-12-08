@@ -780,6 +780,27 @@ public final class HttpClient {
     }
 
     /**
+     * When a registries.conf prefix rewrite moved the reference to another registry, only keep a credential that is
+     * looked up per host. A static or custom credential was given for the registry the caller referenced, so it is not
+     * sent to the rewritten one. Same rule as for mirrors, and as containers/image.
+     * @param containerRef The reference of the request
+     * @param authProvider The authentication provider
+     * @return The provider to use for this request
+     */
+    static AuthProvider scopedToRequestedRegistry(ContainerRef containerRef, AuthProvider authProvider) {
+        if (containerRef.getRewrittenFrom() == null
+                || authProvider instanceof AuthStoreAuthenticationProvider
+                || authProvider instanceof NoAuthProvider) {
+            return authProvider;
+        }
+        LOG.debug(
+                "Not sending the credential given for '{}' to rewritten registry '{}'",
+                containerRef.getRewrittenFrom(),
+                containerRef.getRegistry());
+        return new NoAuthProvider();
+    }
+
+    /**
      * Execute a request, with optional retry on transient failures (429, 5xx, network errors).
      * Token-refresh requests must pass {@code retryEnabled=false}.
      * @param method The HTTP method
@@ -810,6 +831,7 @@ public final class HttpClient {
 
         // Scopes are invariant across retries — compute once.
         ContainerRef containerRef = scopes.getContainerRef();
+        authProvider = scopedToRequestedRegistry(containerRef, authProvider);
         LOG.debug("Scopes are adding registry scopes");
         Scopes newScopes = switch (method) {
             case "GET", "HEAD" -> scopes.withAddedRegistryScopes(Scope.PULL);

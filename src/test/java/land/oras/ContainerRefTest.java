@@ -22,7 +22,10 @@ package land.oras;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import land.oras.auth.RegistriesConf;
 import land.oras.exception.OrasException;
 import land.oras.utils.SupportedAlgorithm;
 import org.junit.jupiter.api.Test;
@@ -505,5 +508,75 @@ class ContainerRefTest {
                 "foo.io/v2/foo/alpine/blobs/sha256:1234567890abcdef",
                 containerRef.getBlobsPath(
                         Registry.builder().withRegistry("foo.io").build()));
+    }
+
+    private static Registry registryWithConf(Path dir, String config) throws Exception {
+        Path conf = dir.resolve("registries.conf");
+        Files.writeString(conf, config);
+        return Registry.builder()
+                .withRegistriesConf(RegistriesConf.newConf(List.of(conf)))
+                .build();
+    }
+
+    @Test
+    void shouldRememberTheRegistryBeforeAPrefixRewriteToAnotherRegistry(@TempDir Path dir) throws Exception {
+        // language=toml
+        Registry registry = registryWithConf(dir, """
+                [[registry]]
+                prefix = "a.example.com/team"
+                location = "b.example.com/other"
+                """);
+        ContainerRef rewritten = ContainerRef.parse("a.example.com/team/app:1").forRegistry(registry);
+
+        assertEquals("b.example.com/other/app:1", rewritten.toString());
+        assertEquals("a.example.com", rewritten.getRewrittenFrom());
+
+        // Kept while the reference still points at the rewritten registry
+        assertEquals(
+                "a.example.com",
+                rewritten
+                        .withDigest(SupportedAlgorithm.SHA256.digest(new byte[0]))
+                        .getRewrittenFrom());
+        assertEquals("a.example.com", rewritten.withTag("2").getRewrittenFrom());
+        assertEquals("a.example.com", rewritten.forRegistry("b.example.com").getRewrittenFrom());
+        assertEquals("a.example.com", rewritten.forRegistry(registry).getRewrittenFrom(), "Resolving again keeps it");
+
+        // Dropped once the reference points somewhere else
+        assertNull(rewritten.forRegistry("c.example.com").getRewrittenFrom());
+
+        // Request metadata only: not part of the reference identity
+        assertEquals(ContainerRef.parse("b.example.com/other/app:1"), rewritten);
+        assertEquals(ContainerRef.parse("b.example.com/other/app:1").hashCode(), rewritten.hashCode());
+    }
+
+    @Test
+    void shouldNotRememberARewriteThatKeepsTheRegistry(@TempDir Path dir) throws Exception {
+        // language=toml
+        Registry registry = registryWithConf(dir, """
+                [[registry]]
+                prefix = "a.example.com/old"
+                location = "A.EXAMPLE.COM/new"
+
+                [[registry]]
+                prefix = "docker.io/library"
+                location = "registry-1.docker.io/library"
+
+                [aliases]
+                "app" = "b.example.com/team/app"
+                """);
+
+        assertNull(ContainerRef.parse("a.example.com/old/app")
+                .forRegistry(registry)
+                .getRewrittenFrom());
+        assertNull(
+                ContainerRef.parse("docker.io/library/alpine")
+                        .forRegistry(registry)
+                        .getRewrittenFrom(),
+                "docker.io, index.docker.io and registry-1.docker.io are the same registry");
+        assertNull(ContainerRef.parse("app").forRegistry(registry).getRewrittenFrom(), "Aliases are not rewrites");
+        assertNull(ContainerRef.parse("c.example.com/team/app")
+                .forRegistry(registry)
+                .getRewrittenFrom());
+        assertNull(ContainerRef.parse("a.example.com/old/app").getRewrittenFrom());
     }
 }
