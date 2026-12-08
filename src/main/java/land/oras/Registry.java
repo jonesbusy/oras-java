@@ -1540,14 +1540,17 @@ public final class Registry extends OCI<ContainerRef> {
         logResponse(response);
         handleError(response);
         String json = response.response();
+        byte[] content = json.getBytes(StandardCharsets.UTF_8);
         // When the reference is pinned to a digest, verify the returned manifest/index bytes against it
-        verifyPinnedDigest(containerRef, json.getBytes(StandardCharsets.UTF_8));
+        verifyPinnedDigest(containerRef, content);
+        // The header digest identifies the manifest from now on (descriptor, policy), so it must match the body
+        String digest = validateDockerContentDigest(response);
+        if (digest != null) {
+            ensureDigest(digest, SupportedAlgorithm.fromDigest(digest).digest(content));
+        }
         String size = response.headers().get(Const.CONTENT_LENGTH_HEADER.toLowerCase());
         String contentType = response.headers().get(Const.CONTENT_TYPE_HEADER.toLowerCase());
-        return Descriptor.of(
-                        validateDockerContentDigest(response),
-                        Long.parseLong(size == null ? String.valueOf(json.length()) : size),
-                        contentType)
+        return Descriptor.of(digest, Long.parseLong(size == null ? String.valueOf(content.length) : size), contentType)
                 .withJson(json);
     }
 

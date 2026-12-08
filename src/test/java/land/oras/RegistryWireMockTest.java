@@ -2073,15 +2073,17 @@ class RegistryWireMockTest {
         String srcRepo = "library/cyclic-src";
         String dstRepo = "library/cyclic-dst";
 
-        // A malicious source serves a self-referential index
+        // A malicious source serves an index whose child, when probed (HEAD has no body to verify), claims to be the
+        // index itself. A GET would be verified against its digest, so the cycle can only come from HEAD.
         String digestA = SupportedAlgorithm.SHA256.digest("cyclic-self".getBytes(StandardCharsets.UTF_8));
+        String rootDigest =
+                SupportedAlgorithm.SHA256.digest(nestedIndexJson(digestA).getBytes(StandardCharsets.UTF_8));
 
-        // Reference itself
-        stubNestedSourceIndex(wireMock, srcRepo, "self", digestA, digestA);
+        stubNestedSourceIndex(wireMock, srcRepo, "self", rootDigest, digestA);
         wireMock.register(WireMock.head(WireMock.urlEqualTo("/v2/%s/manifests/%s".formatted(srcRepo, digestA)))
                 .willReturn(WireMock.ok()
                         .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)
-                        .withHeader(Const.DOCKER_CONTENT_DIGEST_HEADER, digestA)));
+                        .withHeader(Const.DOCKER_CONTENT_DIGEST_HEADER, rootDigest)));
 
         // Generic target: accept any manifest push and return an empty index on the follow-up read.
         String emptyIndex = """
@@ -2090,16 +2092,17 @@ class RegistryWireMockTest {
                   "mediaType": "%s",
                   "manifests": []
                 }""".formatted(Const.DEFAULT_INDEX_MEDIA_TYPE);
+        String emptyIndexDigest = SupportedAlgorithm.SHA256.digest(emptyIndex.getBytes(StandardCharsets.UTF_8));
         wireMock.register(WireMock.put(WireMock.urlMatching("/v2/%s/manifests/.*".formatted(dstRepo)))
                 .willReturn(WireMock.created().withHeader(Const.DOCKER_CONTENT_DIGEST_HEADER, digestA)));
         wireMock.register(WireMock.head(WireMock.urlMatching("/v2/%s/manifests/.*".formatted(dstRepo)))
                 .willReturn(WireMock.ok()
                         .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)
-                        .withHeader(Const.DOCKER_CONTENT_DIGEST_HEADER, digestA)));
+                        .withHeader(Const.DOCKER_CONTENT_DIGEST_HEADER, emptyIndexDigest)));
         wireMock.register(WireMock.get(WireMock.urlMatching("/v2/%s/manifests/.*".formatted(dstRepo)))
                 .willReturn(WireMock.ok()
                         .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)
-                        .withHeader(Const.DOCKER_CONTENT_DIGEST_HEADER, digestA)
+                        .withHeader(Const.DOCKER_CONTENT_DIGEST_HEADER, emptyIndexDigest)
                         .withBody(emptyIndex)));
 
         Registry registry = Registry.Builder.builder()
