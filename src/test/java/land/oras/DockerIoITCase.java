@@ -92,7 +92,13 @@ class DockerIoITCase {
         Registry registry = Registry.builder().build();
         ContainerRef containerRef1 = ContainerRef.parse("docker.io/jbangdev/jbang-action");
         String effectiveRegistry = containerRef1.getEffectiveRegistry(registry);
-        Manifest manifest = registry.getManifest(containerRef1);
+        Index index = registry.getIndex(containerRef1);
+        ManifestDescriptor descriptor = index.getManifests().stream()
+                .filter(m -> Platform.linuxAmd64().equals(m.getPlatform()))
+                .findFirst()
+                .orElseThrow();
+        Manifest manifest = registry.getManifest(
+                containerRef1.forRegistry(effectiveRegistry).withDigest(descriptor.getDigest()));
         Layer oneLayer = manifest.getLayers().get(0);
         registry.fetchBlob(
                 containerRef1.forRegistry(effectiveRegistry).withDigest(oneLayer.getDigest()),
