@@ -763,13 +763,11 @@ public final class Registry extends OCI<ContainerRef> {
         byte[] manifestData = manifest.getJson() != null
                 ? manifest.getJson().getBytes()
                 : manifest.toJson().getBytes();
+        String mediaType =
+                manifest.getMediaType() != null ? manifest.getMediaType() : Const.DEFAULT_MANIFEST_MEDIA_TYPE;
         LOG.debug("Manifest data to push: {}", new String(manifestData, StandardCharsets.UTF_8));
         HttpClient.ResponseWrapper<String> response = client.put(
-                uri,
-                manifestData,
-                Map.of(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_MANIFEST_MEDIA_TYPE),
-                Scopes.of(ref),
-                authProvider);
+                uri, manifestData, Map.of(Const.CONTENT_TYPE_HEADER, mediaType), Scopes.of(ref), authProvider);
         logResponse(response);
         handleError(response);
         if (!response.headers().containsKey(Const.OCI_SUBJECT_HEADER.toLowerCase())) {
@@ -777,9 +775,6 @@ public final class Registry extends OCI<ContainerRef> {
             Manifest pushedManifest = manifest.getJson() != null ? Manifest.fromJson(manifest.getJson()) : manifest;
             if (pushedManifest.getSubject() != null) {
                 Map<String, String> manifestAnnotations = pushedManifest.getAnnotations();
-                String mediaType = pushedManifest.getMediaType() != null
-                        ? pushedManifest.getMediaType()
-                        : Const.DEFAULT_MANIFEST_MEDIA_TYPE;
                 ManifestDescriptor referrer = ManifestDescriptor.of(
                                 mediaType, ref.getAlgorithm().digest(manifestData), manifestData.length)
                         .withArtifactType(pushedManifest.getArtifactType().getMediaType())
@@ -812,18 +807,15 @@ public final class Registry extends OCI<ContainerRef> {
             return copyForNewTransport(ref.getRegistry(), false).pushIndex(ref, index);
         }
         URI uri = URI.create("%s://%s".formatted(getScheme(), ref.getManifestsPath(this)));
-        byte[] indexData = JsonUtils.toJson(index).getBytes();
-        LOG.debug("Index data to push: {}", new String(indexData, StandardCharsets.UTF_8));
-        HttpClient.ResponseWrapper<String> response = client.put(
-                uri,
-                indexData,
-                Map.of(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE),
-                Scopes.of(ref),
-                authProvider);
+        String indexJson = index.toOriginalOrUpdatedJson();
+        byte[] indexData = indexJson.getBytes(StandardCharsets.UTF_8);
+        String mediaType = index.getMediaType() != null ? index.getMediaType() : Const.DEFAULT_INDEX_MEDIA_TYPE;
+        LOG.debug("Index data to push: {}", indexJson);
+        HttpClient.ResponseWrapper<String> response =
+                client.put(uri, indexData, Map.of(Const.CONTENT_TYPE_HEADER, mediaType), Scopes.of(ref), authProvider);
         logResponse(response);
         handleError(response);
         if (index.getSubject() != null && !response.headers().containsKey(Const.OCI_SUBJECT_HEADER.toLowerCase())) {
-            String mediaType = index.getMediaType() != null ? index.getMediaType() : Const.DEFAULT_INDEX_MEDIA_TYPE;
             ManifestDescriptor referrer = ManifestDescriptor.of(
                             mediaType, ref.getAlgorithm().digest(indexData), indexData.length)
                     .withArtifactType(index.getArtifactTypeAsString())

@@ -475,6 +475,42 @@ class OCILayoutTest {
     }
 
     @Test
+    void shouldWriteOriginalJsonUnlessParsedIndexChanged() throws IOException {
+        Path path = layoutPath.resolve("shouldWriteOriginalJsonUnlessParsedIndexChanged");
+        LayoutRef layoutRef = LayoutRef.parse("%s".formatted(path.toString()));
+        OCILayout ociLayout = OCILayout.Builder.builder().defaults(path).build();
+        ManifestDescriptor first = Manifest.empty().getDescriptor().withAnnotations(Map.of("name", "first"));
+        ManifestDescriptor second = Manifest.empty().getDescriptor().withAnnotations(Map.of("name", "second"));
+
+        // Not the layout or the order the SDK writes, so the content shows which JSON was written
+        String json = """
+                {
+                   "manifests": [ %s, %s ],
+                   "annotations": { "c": "3", "b": "2", "a": "1" },
+                   "mediaType": "%s",
+                   "schemaVersion": 2
+                }""".formatted(first.toJson(), second.toJson(), Const.DEFAULT_INDEX_MEDIA_TYPE);
+        Index index = Index.fromJson(json);
+
+        // Same content, so the written bytes stay the same
+        Index pushed = ociLayout.pushIndex(layoutRef, index.withAnnotations(index.getAnnotations()));
+        assertBlobContent(path, pushed.getDescriptor().getDigest(), json);
+
+        // Changed, so the new content is written
+        Index changed = index.withAnnotations(Map.of("foo", "bar"));
+        pushed = ociLayout.pushIndex(layoutRef, changed);
+        assertEquals(json, changed.getJson());
+        assertBlobContent(path, pushed.getDescriptor().getDigest(), changed.toJson());
+        Index filtered = index.withManifests(List.of(first));
+        pushed = ociLayout.pushIndex(layoutRef, filtered);
+        assertBlobContent(path, pushed.getDescriptor().getDigest(), filtered.toJson());
+        index.getManifests().remove(first);
+        pushed = ociLayout.pushIndex(layoutRef, index);
+        assertBlobContent(path, pushed.getDescriptor().getDigest(), index.toJson());
+        assertEquals(List.of(second), index.getManifests());
+    }
+
+    @Test
     void shouldPushManifestFromFile() {
 
         Path path = layoutPath.resolve("shouldPushManifetFromFile");

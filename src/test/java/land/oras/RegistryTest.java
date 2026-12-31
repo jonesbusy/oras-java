@@ -25,11 +25,18 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -55,6 +62,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
@@ -2440,6 +2449,116 @@ class RegistryTest {
                 "Partial copy must produce a different index digest");
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        Const.DEFAULT_INDEX_MEDIA_TYPE + "," + Const.DEFAULT_MANIFEST_MEDIA_TYPE,
+        Const.DOCKER_INDEX_MEDIA_TYPE + "," + Const.DOCKER_MANIFEST_MEDIA_TYPE
+    })
+    void shouldCopyIndexAndManifestsUnchanged(String indexMediaType, String manifestMediaType) throws Exception {
+        Registry registry = Registry.Builder.builder().withInsecure(true).build();
+        ContainerRef source =
+                ContainerRef.parse("%s/library/unchanged-src:v1".formatted(unsecureRegistry.getRegistry()));
+        ContainerRef target =
+                ContainerRef.parse("%s/library/unchanged-dst:v1".formatted(unsecureRegistry.getRegistry()));
+        Config config = registry.pushConfig(source, Config.empty());
+
+        // Same layout as the images built with Docker: indented and in another order than the SDK writes
+        String manifest = """
+                {
+                   "schemaVersion": 2,
+                   "mediaType": "%s",
+                   "config": {
+                      "size": %d,
+                      "digest": "%s",
+                      "mediaType": "application/vnd.docker.container.image.v1+json"
+                   },
+                   "layers": []
+                }""".formatted(manifestMediaType, config.getSize(), config.getDigest());
+        String manifestDigest = SupportedAlgorithm.SHA256.digest(manifest.getBytes(StandardCharsets.UTF_8));
+        String index = """
+                {
+                   "manifests": [
+                      {
+                         "digest": "%s",
+                         "mediaType": "%s",
+                         "size": %d,
+                         "platform": { "os": "linux", "architecture": "amd64" }
+                      }
+                   ],
+                   "mediaType": "%s",
+                   "schemaVersion": 2
+                }""".formatted(manifestDigest, manifestMediaType, manifest.length(), indexMediaType);
+        String indexDigest = SupportedAlgorithm.SHA256.digest(index.getBytes(StandardCharsets.UTF_8));
+        putManifest(registry, source.withDigest(manifestDigest), manifestMediaType, manifest);
+        putManifest(registry, source, indexMediaType, index);
+
+        CopyUtils.copy(registry, source, registry, target, CopyUtils.CopyOptions.shallow());
+
+        Index copiedIndex = registry.getIndex(target);
+        assertEquals(index, copiedIndex.getJson());
+        assertEquals(indexDigest, copiedIndex.getDescriptor().getDigest());
+        assertEquals(indexMediaType, copiedIndex.getDescriptor().getMediaType());
+        Manifest copiedManifest = registry.getManifest(target.withDigest(manifestDigest));
+        assertEquals(manifest, copiedManifest.getJson());
+        assertEquals(manifestMediaType, copiedManifest.getDescriptor().getMediaType());
+    }
+
+    @Test
+    void shouldPushOriginalJsonUnlessParsedIndexChanged() {
+        Registry registry = Registry.Builder.builder().withInsecure(true).build();
+        ContainerRef ref = ContainerRef.parse("%s/library/changed-copy:v1".formatted(unsecureRegistry.getRegistry()));
+
+        // Not the layout or the order the SDK writes, so the content shows which JSON was pushed
+        String json = """
+                {
+                   "manifests": [],
+                   "annotations": { "c": "3", "b": "2", "a": "1" },
+                   "mediaType": "%s",
+                   "schemaVersion": 2
+                }""".formatted(Const.DEFAULT_INDEX_MEDIA_TYPE);
+        Index index = Index.fromJson(json);
+
+        // Same content, so the pushed bytes stay the same
+        registry.pushIndex(ref, index.withAnnotations(index.getAnnotations()));
+        assertEquals(json, registry.getIndex(ref).getJson());
+        List<String> keys = new ArrayList<>(index.getAnnotations().keySet());
+        Collections.reverse(keys);
+        Map<String, String> reordered = new LinkedHashMap<>();
+        keys.forEach(key -> reordered.put(key, index.getAnnotations().get(key)));
+        registry.pushIndex(ref, index.withAnnotations(reordered));
+        assertEquals(json, registry.getIndex(ref).getJson());
+
+        // Changed, so the new content is pushed, without a created timestamp
+        Index changed = index.withAnnotations(Map.of("foo", "bar"));
+        registry.pushIndex(ref, changed);
+        assertEquals(json, changed.getJson());
+        assertEquals(changed.toJson(), registry.getIndex(ref).getJson());
+        assertEquals(Map.of("foo", "bar"), registry.getIndex(ref).getAnnotations());
+    }
+
+    @Test
+    void shouldPushManifestsAddedInPlaceToParsedIndex() throws Exception {
+        Registry registry = Registry.Builder.builder().withInsecure(true).build();
+        ContainerRef ref =
+                ContainerRef.parse("%s/library/changed-in-place:v1".formatted(unsecureRegistry.getRegistry()));
+        Path file = Files.writeString(blobDir.resolve("added.txt"), "added");
+        Manifest added = registry.pushArtifact(ref.withTag("added"), LocalPath.of(file));
+
+        // Not the order the SDK writes, so the digest shows which JSON was pushed
+        String json = """
+                {"manifests": [], "mediaType": "%s", "schemaVersion": 2}""".formatted(Const.DEFAULT_INDEX_MEDIA_TYPE);
+        Index index = Index.fromJson(json);
+
+        registry.pushIndex(ref, index);
+        assertEquals(json, registry.getIndex(ref).getJson());
+
+        index.getManifests().add(added.getDescriptor());
+        registry.pushIndex(ref, index);
+        List<ManifestDescriptor> pushed = registry.getIndex(ref).getManifests();
+        assertEquals(1, pushed.size());
+        assertEquals(added.getDescriptor().getDigest(), pushed.get(0).getDigest());
+    }
+
     @Test
     void testShouldThrowWhenPlatformFilterMatchesNothing() throws IOException {
         Registry registry = Registry.Builder.builder()
@@ -2693,6 +2812,19 @@ class RegistryTest {
 
         assertFalse(https.isTransportLocked());
         assertFalse(http.isTransportLocked());
+    }
+
+    /**
+     * Push a manifest or an index without the SDK, so that the registry gets exactly this JSON.
+     */
+    private static void putManifest(Registry registry, ContainerRef ref, String mediaType, String json)
+            throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://" + ref.getManifestsPath(registry)))
+                .header(Const.CONTENT_TYPE_HEADER, mediaType)
+                .PUT(HttpRequest.BodyPublishers.ofString(json))
+                .build();
+        HttpResponse<String> response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(201, response.statusCode(), response.body());
     }
 
     private Path createRejectPolicy(Path tempDir) throws IOException {

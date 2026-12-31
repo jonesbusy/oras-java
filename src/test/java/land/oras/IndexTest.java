@@ -101,6 +101,23 @@ class IndexTest {
     }
 
     @Test
+    void shouldKeepOriginalJsonWhenModified() {
+        ManifestDescriptor descriptor = ManifestDescriptor.of(
+                Const.DEFAULT_MANIFEST_MEDIA_TYPE, SupportedAlgorithm.SHA256.digest("foo".getBytes()), 3);
+        String json = Index.fromManifests(List.of(descriptor)).toJson();
+        Index index = Index.fromJson(json);
+
+        assertEquals(json, index.withAnnotations(Map.of("foo", "bar")).getJson());
+        assertEquals(json, index.withArtifactType(ArtifactType.from("foo/bar")).getJson());
+        assertEquals(
+                json,
+                index.withSubject(Subject.of(descriptor.getMediaType(), descriptor.getDigest(), 3))
+                        .getJson());
+        assertEquals(json, index.withNewManifests(descriptor).getJson());
+        assertEquals(json, index.withRemovedDescriptor(descriptor).getJson());
+    }
+
+    @Test
     void shouldReadAndWriteIndexWithArtifactType() {
         String json =
                 "{\"schemaVersion\":2,\"artifactType\":\"foo/bar\",\"manifests\":[{\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"digest\":\"sha256:f381775b1f558b02165b5dfe1b2f973387d995e18302c4039daabd32f938cb27\",\"size\":559}]}";

@@ -23,6 +23,7 @@ package land.oras;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -244,8 +245,9 @@ public final class OCILayout extends OCI<LayoutRef> {
     @Override
     public Index pushIndex(LayoutRef layoutRef, Index index) {
 
-        byte[] indexData = getDescriptorData(index);
-        String indexDigest = digest(layoutRef, index);
+        String indexJson = index.toOriginalOrUpdatedJson();
+        byte[] indexData = indexJson.getBytes(StandardCharsets.UTF_8);
+        String indexDigest = layoutRef.getAlgorithm().digest(indexData);
 
         ManifestDescriptor indexDescriptor = ManifestDescriptor.of(
                         Const.DEFAULT_INDEX_MEDIA_TYPE, indexDigest, indexData.length)
@@ -268,7 +270,7 @@ public final class OCILayout extends OCI<LayoutRef> {
 
         // Write blobs
         try {
-            writeIndex(index);
+            writeIndex(index, indexJson);
             writeOCIIndex(ociIndex);
         } catch (IOException e) {
             throw new OrasException("Failed to write manifest", e);
@@ -804,7 +806,7 @@ public final class OCILayout extends OCI<LayoutRef> {
         }
     }
 
-    private void writeIndex(Index index) throws IOException {
+    private void writeIndex(Index index, String indexJson) throws IOException {
         ManifestDescriptor descriptor = index.getDescriptor();
         Path manifestFile = getBlobPath(descriptor);
         Path manifestPrefixDirectory =
@@ -818,13 +820,8 @@ public final class OCILayout extends OCI<LayoutRef> {
             LOG.debug("Manifest already exists: {}", manifestFile);
             return;
         }
-        if (index.getJson() == null) {
-            LOG.debug("Writing new manifest: {}", manifestFile);
-            Files.writeString(manifestFile, index.toJson());
-        } else {
-            LOG.debug("Writing existing manifest: {}", manifestFile);
-            Files.writeString(manifestFile, index.getJson());
-        }
+        LOG.debug("Writing index: {}", manifestFile);
+        Files.writeString(manifestFile, indexJson);
     }
 
     private void ensureDigest(LayoutRef ref, Path path) {

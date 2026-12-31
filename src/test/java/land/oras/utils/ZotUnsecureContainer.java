@@ -28,6 +28,7 @@ public class ZotUnsecureContainer extends ZotBaseContainer<ZotUnsecureContainer>
 
     /**
      * Create a new unsecure Zot registry container (HTTP, no auth).
+     * It accepts the Docker media types too, so that images in the Docker format can be copied to it.
      */
     public ZotUnsecureContainer() {
         setWaitStrategy(Wait.forHttp("/v2/_catalog").forPort(ZOT_PORT).forStatusCode(200));
@@ -38,7 +39,8 @@ public class ZotUnsecureContainer extends ZotBaseContainer<ZotUnsecureContainer>
                   "storage": { "rootDirectory": "/var/lib/registry" },
                   "http": {
                     "address": "0.0.0.0",
-                    "port": %s
+                    "port": %s,
+                    "compat": ["docker2s2"]
                   },
                   "extensions": {
                     "search": { "enable": true }
