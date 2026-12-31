@@ -692,6 +692,39 @@ class RegistryTest {
     }
 
     @Test
+    void shouldPushEditedParsedIndexWithoutCreatedAnnotation() {
+        Registry registry = Registry.Builder.builder().withInsecure(true).build();
+        ContainerRef containerRef =
+                ContainerRef.parse("%s/library/edited-parsed-index:v1".formatted(unsecureRegistry.getRegistry()));
+        Index parsed = Index.fromJson(Index.fromManifests(List.of())
+                .withAnnotations(Map.of("foo", "bar"))
+                .toJson());
+
+        // A timestamp would give another digest each time the same edit is pushed
+        registry.pushIndex(containerRef, parsed.withAnnotations(Map.of("foo", "edited")));
+
+        assertEquals(Map.of("foo", "edited"), registry.getIndex(containerRef).getAnnotations());
+    }
+
+    @Test
+    void shouldPushInPlaceChangesOfParsedIndex() {
+        Registry registry = Registry.Builder.builder().withInsecure(true).build();
+        ContainerRef containerRef =
+                ContainerRef.parse("%s/library/in-place-parsed-index:v1".formatted(unsecureRegistry.getRegistry()));
+        registry.pushConfig(containerRef, Config.empty());
+        ManifestDescriptor added = registry.pushManifest(containerRef.withTag("added"), Manifest.empty())
+                .getDescriptor();
+        Index parsed = Index.fromJson(Index.fromManifests(List.of()).toJson());
+
+        parsed.getManifests().add(added);
+        registry.pushIndex(containerRef, parsed);
+
+        List<ManifestDescriptor> pushed = registry.getIndex(containerRef).getManifests();
+        assertEquals(1, pushed.size());
+        assertEquals(added.getDigest(), pushed.get(0).getDigest());
+    }
+
+    @Test
     @Execution(ExecutionMode.SAME_THREAD)
     @ResourceLock(EnvironmentLock.SYSTEM_ENVIRONMENT)
     void shouldPushManifestWithRegistryConfig(@TempDir Path homeDir) throws Exception {

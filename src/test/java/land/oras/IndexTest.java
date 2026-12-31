@@ -289,6 +289,33 @@ class IndexTest {
     }
 
     @Test
+    void shouldKeepOriginalJsonOnDerivedIndexes() {
+        String json = """
+                {
+                   "manifests": [ { "size": 3, "digest": "sha256:123", "mediaType": "%s" } ],
+                   "annotations": { "foo": "bar" },
+                   "schemaVersion": 2
+                }""".formatted(Const.DEFAULT_MANIFEST_MEDIA_TYPE);
+        Index index = Index.fromJson(json);
+        ManifestDescriptor existing = index.getManifests().get(0);
+        ManifestDescriptor other = ManifestDescriptor.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, "sha256:456", 3);
+        Subject subject = Subject.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, "sha256:456", 3);
+
+        assertAll(
+                () -> assertEquals(
+                        json, index.withAnnotations(index.getAnnotations()).getJson()),
+                () -> assertEquals(
+                        json, index.withAnnotations(Map.of("foo", "other")).getJson()),
+                () -> assertEquals(
+                        json,
+                        index.withArtifactType(ArtifactType.from("foo/bar")).getJson()),
+                () -> assertEquals(json, index.withSubject(subject).getJson()),
+                () -> assertEquals(json, index.withDescriptor(other).getJson()),
+                () -> assertEquals(json, index.withNewManifests(other).getJson()),
+                () -> assertEquals(json, index.withRemovedDescriptor(existing).getJson()));
+    }
+
+    @Test
     void testEquals() {
 
         String json1 =
