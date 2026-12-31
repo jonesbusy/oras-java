@@ -733,10 +733,95 @@ public final class Registry extends OCI<ContainerRef> {
             asSecure().deleteManifest(containerRef);
             return;
         }
+
         URI uri = URI.create("%s://%s".formatted(getScheme(), ref.getManifestsPath(this)));
+        Subject subject = ref.getDigest() == null ? null : getSubjectBeforeDelete(ref, uri);
+
         HttpClient.ResponseWrapper<String> response = client.delete(uri, Map.of(), Scopes.of(ref), authProvider);
         logResponse(response);
         handleError(response);
+
+        if (subject == null) {
+            return;
+        }
+        try {
+            removeReferrerFromFallbackTag(ref, subject);
+        } catch (OrasException e) {
+            LOG.warn(
+                    "Deleted {} but could not remove it from the referrers tag of {}: {}",
+                    ref.getDigest(),
+                    subject.getDigest(),
+                    e.getMessage());
+        }
+    }
+
+    /**
+     * Read the subject of a manifest that is about to be deleted, from the registry the delete goes to
+     * @param ref The resolved reference, with its digest
+     * @param uri The manifest URI
+     * @return The subject, or null if there is none or the manifest cannot be read
+     */
+    private @Nullable Subject getSubjectBeforeDelete(ContainerRef ref, URI uri) {
+        try {
+            HttpClient.ResponseWrapper<String> response = client.get(
+                    uri, Map.of(Const.ACCEPT_HEADER, Const.MANIFEST_ACCEPT_TYPE), Scopes.of(ref), authProvider);
+            logResponse(response);
+            handleError(response);
+            verifyPinnedDigest(ref, response.response().getBytes(StandardCharsets.UTF_8));
+            String contentType = response.headers().get(Const.CONTENT_TYPE_HEADER.toLowerCase());
+            return contentType != null && isIndexMediaType(contentType)
+                    ? Index.fromJson(response.response()).getSubject()
+                    : Manifest.fromJson(response.response()).getSubject();
+        } catch (OrasException e) {
+            LOG.warn("Could not read the subject of {} before deleting it: {}", ref.getDigest(), e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Remove a deleted referrer from the referrers tag of its subject, if the registry has no Referrers API.
+     * See <a href="https://github.com/opencontainers/distribution-spec/blob/main/spec.md#deleting-manifests">Deleting Manifests</a>
+     * @param ref The resolved reference of the deleted referrer, with its digest
+     * @param subject The subject of the deleted referrer
+     */
+    private void removeReferrerFromFallbackTag(ContainerRef ref, Subject subject) {
+        ContainerRef subjectRef = ref.withDigest(subject.getDigest());
+        ContainerRef fallbackRef = subjectRef.withReferrersFallbackTag();
+        Map<String, String> headers = Map.of(Const.ACCEPT_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE);
+
+        URI apiUri = URI.create("%s://%s".formatted(getScheme(), subjectRef.getReferrersPath(this, null)));
+        HttpClient.ResponseWrapper<String> apiResponse =
+                client.get(apiUri, headers, Scopes.of(subjectRef), authProvider);
+        logResponse(apiResponse);
+        if (apiResponse.statusCode() != 404) {
+            handleError(apiResponse);
+            return;
+        }
+
+        URI uri = URI.create("%s://%s".formatted(getScheme(), fallbackRef.getManifestsPath(this)));
+        HttpClient.ResponseWrapper<String> response = client.get(uri, headers, Scopes.of(fallbackRef), authProvider);
+        logResponse(response);
+        if (response.statusCode() == 404) {
+            return;
+        }
+        handleError(response);
+        Index referrersIndex = parseReferrersIndex(subjectRef, fallbackRef, response);
+        List<ManifestDescriptor> remaining = referrersIndex.getManifests().stream()
+                .filter(existing -> !existing.getDigest().equals(ref.getDigest()))
+                .toList();
+        if (remaining.size() == referrersIndex.getManifests().size()) {
+            return;
+        }
+        LOG.debug("Removing deleted referrer {} from tag {}", ref.getDigest(), fallbackRef.getTag());
+        byte[] indexData = referrersIndex.withManifests(remaining).toJson().getBytes(StandardCharsets.UTF_8);
+        HttpClient.ResponseWrapper<String> pushResponse = client.put(
+                uri,
+                indexData,
+                Map.of(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE),
+                Scopes.of(fallbackRef),
+                authProvider);
+        logResponse(pushResponse);
+        handleError(pushResponse);
     }
 
     @Override
