@@ -732,7 +732,13 @@ public final class ContainerRef extends Ref<ContainerRef> {
         return normalizeRegistry(registry).equals(normalizeRegistry(other));
     }
 
-    private static String normalizeRegistry(String registry) {
+    /**
+     * Get the registry in lower case, with the Docker Hub host names as {@code docker.io}.
+     *
+     * @param registry The registry.
+     * @return The normalized registry.
+     */
+    public static String normalizeRegistry(String registry) {
         String lower = registry.toLowerCase(Locale.ROOT);
         return switch (lower) {
             case "index.docker.io", "registry-1.docker.io" -> Const.DEFAULT_REGISTRY;

@@ -24,6 +24,10 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,12 +36,18 @@ import java.util.List;
 import land.oras.ContainerRef;
 import land.oras.EnvironmentLock;
 import land.oras.exception.OrasException;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
+import org.slf4j.LoggerFactory;
 import uk.org.webcompere.systemstubs.environment.EnvironmentVariables;
 import uk.org.webcompere.systemstubs.properties.SystemProperties;
 
@@ -490,6 +500,197 @@ class AuthStoreTest {
 
         // Clean up by deleting the temporary file
         Files.delete(tempDir);
+    }
+
+    @Test
+    void shouldLoadConfigThatOnlySetsACredentialHelper() throws Exception {
+        // language=json
+        String config = """
+        { "credsStore": "ecr-login", "credHelpers": { "ghcr.io": "gh" } }
+        """;
+        Path configFile = tempDir.resolve("no-auths.json");
+        Files.writeString(configFile, config);
+
+        AuthStore store = AuthStore.newStore(List.of(configFile));
+
+        assertEquals("docker-credential-gh", store.getCredentialHelperBinary(ContainerRef.parse("ghcr.io/foo/bar")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "library/alpine",
+                "docker.io/library/alpine",
+                "index.docker.io/library/alpine",
+                "registry-1.docker.io/library/alpine"
+            })
+    void shouldFindDockerHubCredentialsStoredByDockerLogin(String ref) throws Exception {
+        // language=json
+        String config = """
+        { "auths": { "https://index.docker.io/v1/": { "auth": "dXNlcjpwYXNzd29yZA==" } } }
+        """;
+        Path configFile = tempDir.resolve("docker-login.json");
+        Files.writeString(configFile, config);
+
+        AuthStore.Credential credential =
+                AuthStore.newStore(List.of(configFile)).get(ContainerRef.parse(ref));
+
+        assertEquals(new AuthStore.Credential(USERNAME, PASSWORD), credential);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"docker.io/foo/bar", "index.docker.io/foo/bar", "registry-1.docker.io/foo/bar"})
+    void shouldPreferTheDockerIoKeyAndKeepOtherRegistriesApart(String ref) throws Exception {
+        // language=json
+        AuthStore store = storeOf("""
+        {
+            "auths": {
+                "https://index.docker.io/v1/": { "auth": "ZG9ja2VyOnBhc3N3b3Jk" },
+                "docker.io": { "auth": "dXNlcjpwYXNzd29yZA==" }
+            }
+        }
+        """);
+
+        assertEquals(new AuthStore.Credential(USERNAME, PASSWORD), store.get(ContainerRef.parse(ref)));
+        assertNull(store.get(ContainerRef.parse("quay.io/foo/bar")));
+    }
+
+    @Test
+    void shouldPreferTheKeyOfTheRegistryItself() throws Exception {
+        // language=json
+        AuthStore store = storeOf("""
+        {
+            "auths": {
+                "docker.io": { "auth": "ZG9ja2VyOnBhc3N3b3Jk" },
+                "index.docker.io": { "auth": "dXNlcjpwYXNzd29yZA==" }
+            }
+        }
+        """);
+
+        assertEquals(
+                new AuthStore.Credential(USERNAME, PASSWORD), store.get(ContainerRef.parse("index.docker.io/foo/bar")));
+    }
+
+    @Test
+    void shouldFindTheDockerHubHelperUnderBothKeys() throws Exception {
+        ContainerRef ref = ContainerRef.parse("docker.io/foo/bar");
+
+        assertEquals(
+                "docker-credential-a",
+                storeOf("{ \"credHelpers\": { \"https://index.docker.io/v1/\": \"a\" } }")
+                        .getCredentialHelperBinary(ref));
+        assertEquals(
+                "docker-credential-a",
+                storeOf("{ \"credHelpers\": { \"https://index.docker.io/v1/\": \"b\", \"docker.io\": \"a\" } }")
+                        .getCredentialHelperBinary(ref));
+    }
+
+    /**
+     * Each helper answers for the listed keys with the user "helper@key". The last column has the questions asked.
+     */
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            only docker.io stored | "credsStore": "a"                                                             | docker.io                            |                             | a@docker.io                   | a@docker.io
+            only the URL stored   | "credsStore": "a"                                                             | https://index.docker.io/v1/          |                             | a@https://index.docker.io/v1/ | a@docker.io a@https://index.docker.io/v1/
+            both stored           | "credsStore": "a"                                                             | docker.io https://index.docker.io/v1/ |                             | a@docker.io                   | a@docker.io
+            nothing stored        | "credsStore": "a"                                                             |                                      |                             |                               | a@docker.io a@https://index.docker.io/v1/
+            only docker.io helper | "credHelpers": {"docker.io": "a", "https://index.docker.io/v1/": "b"}         | docker.io                            |                             | a@docker.io                   | a@docker.io
+            only the URL helper   | "credHelpers": {"docker.io": "a", "https://index.docker.io/v1/": "b"}         |                                      | https://index.docker.io/v1/ | b@https://index.docker.io/v1/ | a@docker.io b@https://index.docker.io/v1/
+            both helpers          | "credHelpers": {"docker.io": "a", "https://index.docker.io/v1/": "b"}         | docker.io                            | https://index.docker.io/v1/ | a@docker.io                   | a@docker.io
+            helper, then store    | "credHelpers": {"docker.io": "a"}, "credsStore": "b"                          |                                      | https://index.docker.io/v1/ | b@https://index.docker.io/v1/ | a@docker.io b@docker.io b@https://index.docker.io/v1/
+            helper is the store   | "credHelpers": {"docker.io": "a"}, "credsStore": "a"                          |                                      |                             |                               | a@docker.io a@https://index.docker.io/v1/
+            """)
+    void shouldAskTheDockerHubHelpersInOrder(
+            String name, String config, String keysOfA, String keysOfB, String expectedUser, String expectedCalls)
+            throws Exception {
+        assumeFalse(
+                System.getProperty("os.name").toLowerCase().contains("win"),
+                "Skipping test: the fake helper is a shell script");
+        Path calls = tempDir.resolve("calls");
+        Path a = fakeHelper("a", keysOfA, calls);
+        Path b = fakeHelper("b", keysOfB, calls);
+
+        try (MockedStatic<AuthStore> binaries = Mockito.mockStatic(AuthStore.class, Mockito.CALLS_REAL_METHODS)) {
+            binaries.when(() -> AuthStore.credentialHelperBinaryName("a")).thenReturn(a.toString());
+            binaries.when(() -> AuthStore.credentialHelperBinaryName("b")).thenReturn(b.toString());
+
+            AuthStore store = storeOf("{ " + config + " }");
+            AuthStore.Credential credential = store.get(ContainerRef.parse("docker.io/foo/bar"));
+
+            assertEquals(expectedUser, credential != null ? credential.username() : null);
+            assertEquals(List.of(expectedCalls.split(" ")), Files.readAllLines(calls));
+
+            // The other Docker Hub names end up with the same credential
+            for (String registry : List.of("index.docker.io", "registry-1.docker.io")) {
+                assertEquals(credential, store.get(ContainerRef.parse(registry + "/foo/bar")));
+            }
+        }
+    }
+
+    /**
+     * The helper "missing" can't be run. The helper "a" can, and it has the listed keys.
+     */
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            the store has it         | "credHelpers": {"quay.io": "missing"}, "credsStore": "a" | quay.io     | quay.io     | a@quay.io     | missing
+            nobody has it            | "credHelpers": {"quay.io": "missing"}, "credsStore": "a" | quay.io     |             |               | missing not-found
+            one warning for each one | "credsStore": "missing"                                  | docker.io   |             |               | missing
+            no entry, then the store | "credHelpers": {"docker.io": "a"}, "credsStore": "a"     | docker.io   | https://index.docker.io/v1/ | a@https://index.docker.io/v1/ |
+            """)
+    void shouldWarnAboutHelpersThatCannotRun(
+            String name, String config, String registry, String keysOfA, String expectedUser, String expectedWarnings)
+            throws Exception {
+        assumeFalse(
+                System.getProperty("os.name").toLowerCase().contains("win"),
+                "Skipping test: the fake helper is a shell script");
+        Path a = fakeHelper("a", keysOfA, tempDir.resolve("calls"));
+        Path missing = tempDir.resolve("docker-credential-missing");
+        Logger logger = (Logger) LoggerFactory.getLogger(AuthStore.class);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+
+        try (MockedStatic<AuthStore> binaries = Mockito.mockStatic(AuthStore.class, Mockito.CALLS_REAL_METHODS)) {
+            binaries.when(() -> AuthStore.credentialHelperBinaryName("a")).thenReturn(a.toString());
+            binaries.when(() -> AuthStore.credentialHelperBinaryName("missing")).thenReturn(missing.toString());
+
+            AuthStore.Credential credential =
+                    storeOf("{ " + config + " }").get(ContainerRef.parse(registry + "/foo/bar"));
+
+            assertEquals(expectedUser, credential != null ? credential.username() : null);
+        } finally {
+            logger.detachAppender(logs);
+        }
+        List<String> warnings = logs.list.stream()
+                .filter(event -> event.getLevel() == Level.WARN)
+                .filter(event ->
+                        event.getThreadName().equals(Thread.currentThread().getName()))
+                .map(event -> event.getFormattedMessage().contains("docker-credential-missing' not found")
+                        ? "missing"
+                        : "not-found")
+                .toList();
+        assertEquals(expectedWarnings != null ? List.of(expectedWarnings.split(" ")) : List.of(), warnings);
+    }
+
+    private AuthStore storeOf(String config) throws Exception {
+        Path configFile = tempDir.resolve("config.json");
+        Files.writeString(configFile, config);
+        return AuthStore.newStore(List.of(configFile));
+    }
+
+    private Path fakeHelper(String name, @Nullable String keys, Path calls) throws Exception {
+        Path helper = tempDir.resolve("docker-credential-" + name);
+        Files.writeString(helper, """
+                #!/bin/sh
+                key=$(cat)
+                echo "%1$s@$key" >> '%2$s'
+                case " %3$s " in
+                    *" $key "*) echo "{\\"ServerURL\\": \\"$key\\", \\"Username\\": \\"%1$s@$key\\", \\"Secret\\": \\"password\\"}" ;;
+                    *) echo "credentials not found in native keychain"; exit 1 ;;
+                esac
+                """.formatted(name, calls, keys != null ? keys : ""));
+        assertTrue(helper.toFile().setExecutable(true));
+        return helper;
     }
 
     @Test
