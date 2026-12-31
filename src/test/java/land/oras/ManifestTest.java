@@ -23,6 +23,9 @@ package land.oras;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import land.oras.utils.Const;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
@@ -136,6 +139,25 @@ class ManifestTest {
         assertEquals("test/plain", manifest1.getArtifactType().getMediaType());
         Manifest manifest2 = Manifest.empty().withConfig(Config.empty().withMediaType("test/plain"));
         assertEquals("test/plain", manifest2.getArtifactType().getMediaType());
+    }
+
+    @Test
+    void shouldKeepOriginalJsonOnDerivedManifests() {
+        String json = sampleManifest();
+        Manifest manifest = Manifest.fromJson(json);
+        ManifestDescriptor descriptor = ManifestDescriptor.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, "sha256:123", 3);
+        Subject subject = Subject.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, "sha256:123", 3);
+
+        assertAll(
+                () -> assertEquals(
+                        json, manifest.withAnnotations(Map.of("foo", "bar")).getJson()),
+                () -> assertEquals(
+                        json,
+                        manifest.withArtifactType(ArtifactType.from("foo/bar")).getJson()),
+                () -> assertEquals(json, manifest.withSubject(subject).getJson()),
+                () -> assertEquals(json, manifest.withDescriptor(descriptor).getJson()),
+                () -> assertEquals(json, manifest.withConfig(Config.empty()).getJson()),
+                () -> assertEquals(json, manifest.withLayers(List.of()).getJson()));
     }
 
     private String emptyManifest() {
