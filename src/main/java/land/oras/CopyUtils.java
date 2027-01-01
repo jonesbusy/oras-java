@@ -45,7 +45,7 @@ public final class CopyUtils {
      * Maximum recursion depth when copying nested indexes and referrer graphs.
      * Avoid malicious source that serves an unbounded chain, protecting the copier from a StackOverflow.
      */
-    private static final int MAX_COPY_DEPTH = 32;
+    static final int MAX_COPY_DEPTH = 32;
 
     /**
      * Private constructor

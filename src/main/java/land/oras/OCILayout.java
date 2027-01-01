@@ -34,6 +34,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Supplier;
@@ -279,10 +280,24 @@ public final class OCILayout extends OCI<LayoutRef> {
         return index;
     }
 
+    /**
+     * Retrieve an index from the layout.
+     * A tag or digest that names an index returns that index. Use a ref without a tag to list the whole layout.
+     * A ref that names a manifest also returns {@code index.json}, unlike {@link Registry#getIndex}, which throws.
+     * @param ref The ref
+     * @return The index named by the ref, or {@code index.json} when the ref has no tag or names a manifest
+     * @throws OrasException if the tag or digest is not in the layout, or the index blob does not match its digest
+     */
     @Override
     public Index getIndex(LayoutRef ref) {
-        Path path = getIndexPath();
-        return Index.fromPath(path);
+        if (ref.getTag() == null) {
+            return Index.fromPath(getIndexPath());
+        }
+        ManifestDescriptor descriptor = findManifestDescriptor(ref);
+        if (!isIndexMediaType(descriptor.getMediaType())) {
+            return Index.fromPath(getIndexPath());
+        }
+        return readIndex(descriptor);
     }
 
     @Override
@@ -743,7 +758,43 @@ public final class OCILayout extends OCI<LayoutRef> {
                                 && tag.equals(m.getAnnotations().get(Const.ANNOTATION_REF))
                         || tag.equals(m.getDigest())))
                 .findFirst()
+                .or(() -> SupportedAlgorithm.isSupported(tag)
+                        ? findNestedDescriptor(index, tag, new HashSet<>(), 0)
+                        : Optional.empty())
                 .orElseThrow(() -> new OrasException("Tag or digest not found: %s".formatted(tag)));
+    }
+
+    private Optional<ManifestDescriptor> findNestedDescriptor(
+            Index index, String digest, Set<String> visited, int depth) {
+        if (depth > CopyUtils.MAX_COPY_DEPTH) {
+            throw new OrasException("Maximum index depth (%d) exceeded while looking for %s"
+                    .formatted(CopyUtils.MAX_COPY_DEPTH, digest));
+        }
+        for (ManifestDescriptor entry : index.getManifests()) {
+            if (digest.equals(entry.getDigest())) {
+                return Optional.of(entry);
+            }
+            // A copy of a single platform leaves out the other blobs
+            if (isIndexMediaType(entry.getMediaType())
+                    && visited.add(entry.getDigest())
+                    && Files.exists(getBlobPath(entry))) {
+                Optional<ManifestDescriptor> nested =
+                        findNestedDescriptor(readIndex(entry), digest, visited, depth + 1);
+                if (nested.isPresent()) {
+                    return nested;
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    private Index readIndex(ManifestDescriptor descriptor) {
+        Path indexPath = getBlobPath(descriptor);
+        if (!Files.exists(indexPath)) {
+            throw new OrasException("Blob not found: %s".formatted(indexPath));
+        }
+        verifyBlobDigest(indexPath);
+        return Index.fromJson(JsonUtils.readFile(indexPath)).withDescriptor(descriptor);
     }
 
     private Path getBlobPath(ManifestDescriptor manifestDescriptor) {
