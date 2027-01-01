@@ -34,6 +34,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Supplier;
@@ -281,8 +282,14 @@ public final class OCILayout extends OCI<LayoutRef> {
 
     @Override
     public Index getIndex(LayoutRef ref) {
-        Path path = getIndexPath();
-        return Index.fromPath(path);
+        if (ref.getTag() == null) {
+            return Index.fromPath(getIndexPath());
+        }
+        ManifestDescriptor descriptor = findManifestDescriptor(ref);
+        if (!isIndexMediaType(descriptor.getMediaType())) {
+            return Index.fromPath(getIndexPath());
+        }
+        return readIndex(descriptor);
     }
 
     @Override
@@ -743,7 +750,36 @@ public final class OCILayout extends OCI<LayoutRef> {
                                 && tag.equals(m.getAnnotations().get(Const.ANNOTATION_REF))
                         || tag.equals(m.getDigest())))
                 .findFirst()
+                .or(() -> SupportedAlgorithm.isSupported(tag)
+                        ? findNestedDescriptor(index, tag, new HashSet<>())
+                        : Optional.empty())
                 .orElseThrow(() -> new OrasException("Tag or digest not found: %s".formatted(tag)));
+    }
+
+    private Optional<ManifestDescriptor> findNestedDescriptor(Index index, String digest, Set<String> visited) {
+        for (ManifestDescriptor entry : index.getManifests()) {
+            if (digest.equals(entry.getDigest())) {
+                return Optional.of(entry);
+            }
+            // A copy of a single platform leaves out the other blobs
+            if (isIndexMediaType(entry.getMediaType())
+                    && visited.add(entry.getDigest())
+                    && Files.exists(getBlobPath(entry))) {
+                Optional<ManifestDescriptor> nested = findNestedDescriptor(readIndex(entry), digest, visited);
+                if (nested.isPresent()) {
+                    return nested;
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    private Index readIndex(ManifestDescriptor descriptor) {
+        Path indexPath = getBlobPath(descriptor);
+        if (!Files.exists(indexPath)) {
+            throw new OrasException("Blob not found: %s".formatted(indexPath));
+        }
+        return Index.fromJson(JsonUtils.readFile(indexPath)).withDescriptor(descriptor);
     }
 
     private Path getBlobPath(ManifestDescriptor manifestDescriptor) {
