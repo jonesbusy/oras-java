@@ -2091,6 +2091,36 @@ class OCILayoutTest {
     }
 
     @Test
+    void shouldKeepIndependentIndexesApart() {
+        Path path = layoutPath.resolve("independent-indexes");
+        OCILayout layout = OCILayout.Builder.builder().defaults(path).build();
+        Path targetPath = layoutPath.resolve("independent-indexes-target");
+        OCILayout target = OCILayout.Builder.builder().defaults(targetPath).build();
+        LayoutRef root = LayoutRef.of(layout);
+
+        for (String name : List.of("first", "second")) {
+            layout.pushIndex(
+                    LayoutRef.of(layout, name), Index.fromManifests(List.of()).withAnnotations(Map.of("key", name)));
+        }
+
+        for (String name : List.of("first", "second")) {
+            LayoutRef ref = LayoutRef.of(layout, name);
+            String digest = layout.getDescriptor(ref).getDigest();
+            assertEquals(Map.of("key", name), layout.getIndex(ref).getAnnotations());
+            assertEquals(
+                    Map.of("key", name),
+                    layout.getIndex(root.withDigest(digest)).getAnnotations());
+
+            LayoutRef targetRef = LayoutRef.of(target, name);
+            CopyUtils.copy(layout, ref, target, targetRef, CopyUtils.CopyOptions.shallow());
+            assertEquals(digest, target.getDescriptor(targetRef).getDigest());
+            assertEquals(Map.of("key", name), target.getIndex(targetRef).getAnnotations());
+        }
+        assertNull(layout.getIndex(root).getAnnotations());
+        assertEquals(2, layout.getIndex(root).getManifests().size());
+    }
+
+    @Test
     void shouldFailWhenIndexBlobIsMissing() throws Exception {
         MultiPlatformImage image = pushMultiPlatformImage("source");
         keepOnlyImageIndex(image);
