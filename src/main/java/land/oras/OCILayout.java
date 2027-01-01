@@ -176,31 +176,44 @@ public final class OCILayout extends OCI<LayoutRef> {
         // Find manifest
         Manifest manifest = getManifest(ref);
 
-        // Find the layer with title annotation
-        Layer layer = manifest.getLayers().stream()
+        // Find the layers with title annotation
+        List<Layer> layers = manifest.getLayers().stream()
                 .filter(l -> l.getAnnotations().containsKey(Const.ANNOTATION_TITLE))
-                .findFirst()
-                .orElseThrow(() -> new OrasException("Layer not found with title annotation"));
-
-        Path blobPath = getBlobPath(layer);
-        verifyBlobDigest(blobPath);
-
-        // Copy the blob to the target path
-        try {
-            Path targetPath = path.resolve(layer.getAnnotations().get(Const.ANNOTATION_TITLE))
-                    .normalize();
-            if (!targetPath.startsWith(path.normalize())) {
-                throw new OrasException("Refusing to pull layer: title annotation is not withing folder '%s'"
-                        .formatted(layer.getAnnotations().get(Const.ANNOTATION_TITLE)));
-            }
-            if (options.isOverwrite()) {
-                Files.copy(blobPath, targetPath, StandardCopyOption.REPLACE_EXISTING);
-            } else {
-                Files.copy(blobPath, targetPath);
-            }
-        } catch (IOException e) {
-            throw new OrasException("Failed to copy blob", e);
+                .toList();
+        if (layers.isEmpty()) {
+            throw new OrasException("Layer not found with title annotation");
         }
+
+        // Check every layer before writing, so an invalid one does not leave a partial pull
+        for (Layer layer : layers) {
+            resolveTargetPath(layer, path);
+            verifyBlobDigest(getBlobPath(layer));
+        }
+
+        // Copy the blobs to their target path
+        for (Layer layer : layers) {
+            Path blobPath = getBlobPath(layer);
+            Path targetPath = resolveTargetPath(layer, path);
+            try {
+                if (options.isOverwrite()) {
+                    Files.copy(blobPath, targetPath, StandardCopyOption.REPLACE_EXISTING);
+                } else {
+                    Files.copy(blobPath, targetPath);
+                }
+            } catch (IOException e) {
+                throw new OrasException("Failed to copy blob", e);
+            }
+        }
+    }
+
+    private static Path resolveTargetPath(Layer layer, Path path) {
+        String title = layer.getAnnotations().get(Const.ANNOTATION_TITLE);
+        Path targetPath = path.resolve(title).normalize();
+        if (!targetPath.startsWith(path.normalize())) {
+            throw new OrasException(
+                    "Refusing to pull layer: title annotation is not withing folder '%s'".formatted(title));
+        }
+        return targetPath;
     }
 
     @Override

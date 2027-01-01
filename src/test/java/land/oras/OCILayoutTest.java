@@ -1517,6 +1517,62 @@ class OCILayoutTest {
     }
 
     @Test
+    void pullArtifactShouldPullAllTitledLayers() throws IOException {
+        Path ociLayoutPath = layoutPath.resolve("pull-all-layers");
+        Path sourceDir = Files.createDirectories(blobDir.resolve("pull-all-layers"));
+        Path a = Files.writeString(sourceDir.resolve("a"), "content a");
+        Path b = Files.writeString(sourceDir.resolve("b"), "content b");
+
+        LayoutRef layoutRef = LayoutRef.parse("%s:latest".formatted(ociLayoutPath));
+        OCILayout ociLayout =
+                OCILayout.Builder.builder().defaults(ociLayoutPath).build();
+        Manifest manifest = ociLayout.pushArtifact(layoutRef, LocalPath.of(a), LocalPath.of(b));
+        assertEquals(2, manifest.getLayers().size());
+
+        Path outputDir = Files.createDirectories(extractDir.resolve("pull-all-layers"));
+        ociLayout.pullArtifact(layoutRef, outputDir, false);
+        assertEquals("content a", Files.readString(outputDir.resolve("a")));
+        assertEquals("content b", Files.readString(outputDir.resolve("b")));
+
+        // The overwrite option applies to layers after the first one
+        Files.delete(outputDir.resolve("a"));
+        Files.writeString(outputDir.resolve("b"), "existing");
+        assertThrows(OrasException.class, () -> ociLayout.pullArtifact(layoutRef, outputDir, false));
+        assertEquals("existing", Files.readString(outputDir.resolve("b")));
+        ociLayout.pullArtifact(layoutRef, outputDir, true);
+        assertEquals("content a", Files.readString(outputDir.resolve("a")));
+        assertEquals("content b", Files.readString(outputDir.resolve("b")));
+    }
+
+    @Test
+    void pullArtifactShouldCheckAllLayersBeforeWriting() throws IOException {
+        Path ociLayoutPath = layoutPath.resolve("check-all-layers");
+        Path sourceDir = Files.createDirectories(blobDir.resolve("check-all-layers"));
+        Path a = Files.writeString(sourceDir.resolve("a"), "content a");
+        Path b = Files.writeString(sourceDir.resolve("b"), "content b");
+
+        LayoutRef layoutRef = LayoutRef.parse("%s:latest".formatted(ociLayoutPath));
+        OCILayout ociLayout =
+                OCILayout.Builder.builder().defaults(ociLayoutPath).build();
+        Manifest manifest = ociLayout.pushArtifact(layoutRef, LocalPath.of(a), LocalPath.of(b));
+        Layer first = manifest.getLayers().get(0);
+        Layer second = manifest.getLayers().get(1);
+        ociLayout.pushManifest(
+                layoutRef,
+                Manifest.empty()
+                        .withConfig(manifest.getConfig())
+                        .withLayers(List.of(
+                                first, second.withAnnotations(Map.of(Const.ANNOTATION_TITLE, "../escaped-layer")))));
+
+        Path outputDir = Files.createDirectories(extractDir.resolve("check-all-layers"));
+        OrasException exception =
+                assertThrows(OrasException.class, () -> ociLayout.pullArtifact(layoutRef, outputDir, true));
+        assertTrue(exception.getMessage().contains("is not withing folder"), exception.getMessage());
+        assertFalse(Files.exists(outputDir.resolve("a")), "No layer must be written when one is invalid");
+        assertFalse(Files.exists(extractDir.resolve("escaped-layer")));
+    }
+
+    @Test
     void pullArtifactShouldRejectInvalidTitleAnnotation() throws IOException {
 
         // Create a valid OCI layout via the normal push API
