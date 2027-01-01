@@ -27,6 +27,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -2142,6 +2143,24 @@ class OCILayoutTest {
     }
 
     @Test
+    void shouldNotPullThroughManifestThatDoesNotMatchItsDigest() throws Exception {
+        LayoutRef ref = pushTwoArtifactsAndMixUpManifests("mixed-manifests");
+        OCILayout layout = OCILayout.builder().defaults(ref.getFolder()).build();
+        Path target = Files.createDirectory(layoutPath.resolve("target"));
+        OrasException e = assertThrows(OrasException.class, () -> layout.pullArtifact(ref, target, true));
+        assertTrue(e.getMessage().startsWith("Blob integrity check failed"), e.getMessage());
+        assertEquals(0, target.toFile().list().length);
+    }
+
+    @Test
+    void shouldNotGarbageCollectThroughManifestThatDoesNotMatchItsDigest() throws Exception {
+        LayoutRef ref = pushTwoArtifactsAndMixUpManifests("gc-mixed-manifests");
+        OCILayout layout = OCILayout.builder().defaults(ref.getFolder()).build();
+        assertThrows(OrasException.class, layout::garbageCollect);
+        assertBlobExists(ref.getFolder(), SupportedAlgorithm.SHA256.digest("first".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
     void shouldGetReferrerThatIsAnIndex() {
         MultiPlatformImage image = pushMultiPlatformImage("source");
         Subject subject = image.layout().getDescriptor(image.ref()).toSubject();
@@ -2180,6 +2199,25 @@ class OCILayoutTest {
         Layer layer = layout.pushBlob(ref.withDigest(SupportedAlgorithm.SHA256.digest(content)), content);
         Config config = layout.pushConfig(ref.withDigest(Config.empty().getDigest()), Config.empty());
         return layout.pushManifest(ref, Manifest.empty().withConfig(config).withLayers(List.of(layer)));
+    }
+
+    private LayoutRef pushTwoArtifactsAndMixUpManifests(String name) throws IOException {
+        Path path = layoutPath.resolve(name);
+        OCILayout layout = OCILayout.Builder.builder().defaults(path).build();
+        Path[] manifests = new Path[2];
+        String[] contents = {"first", "second"};
+        for (int i = 0; i < 2; i++) {
+            Path file = Files.writeString(blobDir.resolve("%s-%s.txt".formatted(name, contents[i])), contents[i]);
+            Manifest manifest = layout.pushArtifact(
+                    LayoutRef.parse("%s:%s".formatted(path, contents[i])),
+                    ArtifactType.from("foo/bar"),
+                    Annotations.empty(),
+                    LocalPath.of(file, "text/plain"));
+            String digest = manifest.getDescriptor().getDigest();
+            manifests[i] = path.resolve("blobs").resolve("sha256").resolve(SupportedAlgorithm.getDigest(digest));
+        }
+        Files.copy(manifests[1], manifests[0], StandardCopyOption.REPLACE_EXISTING);
+        return LayoutRef.parse("%s:first".formatted(path));
     }
 
     private void keepOnlyImageIndex(MultiPlatformImage image) throws IOException {
