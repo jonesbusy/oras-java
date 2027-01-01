@@ -477,6 +477,38 @@ class OCILayoutTest {
     }
 
     @Test
+    void shouldKeepArtifactTypeOfPushedIndexInDescriptor() {
+        Path path = layoutPath.resolve("shouldKeepArtifactTypeOfPushedIndexInDescriptor");
+        LayoutRef layoutRef = LayoutRef.parse("%s".formatted(path.toString()));
+        OCILayout ociLayout = OCILayout.Builder.builder().defaults(path).build();
+        Index index =
+                Index.fromManifests(List.of()).withArtifactType(ArtifactType.from("application/vnd.example.report"));
+        Index pushed = ociLayout.pushIndex(layoutRef.withTag("latest"), index);
+
+        ManifestDescriptor descriptor = Index.fromPath(path.resolve(Const.OCI_LAYOUT_INDEX))
+                .getManifests()
+                .get(0);
+        assertEquals("application/vnd.example.report", descriptor.getArtifactType());
+        assertEquals(Const.DEFAULT_INDEX_MEDIA_TYPE, descriptor.getMediaType());
+        assertEquals("application/vnd.example.report", pushed.getDescriptor().getArtifactType());
+    }
+
+    @Test
+    void shouldNotSetArtifactTypeInDescriptorOfPushedIndexWithoutOne() {
+        Path path = layoutPath.resolve("shouldNotSetArtifactTypeInDescriptorOfPushedIndexWithoutOne");
+        LayoutRef layoutRef = LayoutRef.parse("%s".formatted(path.toString()));
+        OCILayout ociLayout = OCILayout.Builder.builder().defaults(path).build();
+        Index pushed = ociLayout.pushIndex(layoutRef.withTag("latest"), Index.fromManifests(List.of()));
+
+        ManifestDescriptor descriptor = Index.fromPath(path.resolve(Const.OCI_LAYOUT_INDEX))
+                .getManifests()
+                .get(0);
+        assertNull(descriptor.getArtifactType());
+        assertEquals(Const.DEFAULT_INDEX_MEDIA_TYPE, descriptor.getMediaType());
+        assertNull(pushed.getDescriptor().getArtifactType());
+    }
+
+    @Test
     void shouldWriteOriginalJsonUnlessParsedIndexChanged() throws IOException {
         Path path = layoutPath.resolve("shouldWriteOriginalJsonUnlessParsedIndexChanged");
         LayoutRef layoutRef = LayoutRef.parse("%s".formatted(path.toString()));

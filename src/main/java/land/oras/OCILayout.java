@@ -257,7 +257,7 @@ public final class OCILayout extends OCI<LayoutRef> {
                         index.getAnnotations() == null || index.getAnnotations().isEmpty()
                                 ? null
                                 : index.getAnnotations())
-                .withArtifactType(index.getMediaType());
+                .withArtifactType(index.getArtifactTypeAsString());
         if (layoutRef.getTag() != null && !layoutRef.isValidDigest()) {
             Map<String, String> newAnnotations = new HashMap<>();
             if (index.getAnnotations() != null) {
