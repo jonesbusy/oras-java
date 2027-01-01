@@ -229,6 +229,40 @@ class IndexTest {
     }
 
     @Test
+    void shouldReplaceUnnamedEntryWhenNamed() {
+        ManifestDescriptor unnamed = ManifestDescriptor.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, "sha256:123", 123);
+        ManifestDescriptor named = unnamed.withAnnotations(Map.of(Const.ANNOTATION_REF, "latest"));
+
+        Index index = Index.fromManifests(List.of(unnamed)).withNewManifests(named);
+
+        assertEquals(List.of(named), index.getManifests());
+    }
+
+    @Test
+    void shouldKeepNamedEntriesWhenAddingSameDigestWithoutRef() {
+        ManifestDescriptor unnamed = ManifestDescriptor.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, "sha256:123", 123);
+        ManifestDescriptor one = unnamed.withAnnotations(Map.of(Const.ANNOTATION_REF, "one"));
+        ManifestDescriptor two = unnamed.withAnnotations(Map.of(Const.ANNOTATION_REF, "two"));
+
+        Index index = Index.fromManifests(List.of(one, two)).withNewManifests(unnamed);
+
+        assertEquals(List.of(one, two), index.getManifests());
+    }
+
+    @Test
+    void shouldNotLeaveUnnamedEntryWhenMovingOneOfSeveralRefs() {
+        ManifestDescriptor first = ManifestDescriptor.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, "sha256:123", 123);
+        ManifestDescriptor release = first.withAnnotations(Map.of(Const.ANNOTATION_REF, "1.0"));
+        ManifestDescriptor latest = first.withAnnotations(Map.of(Const.ANNOTATION_REF, "latest"));
+        ManifestDescriptor moved = ManifestDescriptor.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, "sha256:456", 123)
+                .withAnnotations(Map.of(Const.ANNOTATION_REF, "latest"));
+
+        Index index = Index.fromManifests(List.of(release, latest)).withNewManifests(moved);
+
+        assertEquals(List.of(release, moved), index.getManifests());
+    }
+
+    @Test
     void shouldMoveRefAndSetNullAnnotations() {
         Index index = Index.fromManifests(List.of());
         index = index.withNewManifests(

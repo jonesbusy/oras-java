@@ -517,8 +517,13 @@ public final class OCILayout extends OCI<LayoutRef> {
         String currentDescriptorDigest = currentDescriptor.getDigest();
         LOG.info("Looking for referrers of manifest: {}", currentDescriptorDigest);
         List<ManifestDescriptor> manifestDescriptors = new LinkedList<>();
+        Set<String> visited = new HashSet<>();
         for (ManifestDescriptor manifestDescriptor : index.getManifests()) {
             String digest = manifestDescriptor.getDigest();
+            // A digest with several tags has several entries
+            if (!visited.add(digest)) {
+                continue;
+            }
             Descriptor descriptor = probeDescriptor(ref.withDigest(digest));
             Describable describable = isIndexMediaType(descriptor.getMediaType())
                     ? getIndex(ref.withDigest(digest))

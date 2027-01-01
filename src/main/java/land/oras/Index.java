@@ -236,28 +236,35 @@ public final class Index extends Descriptor implements Describable {
     }
 
     /**
-     * Return a new index with new manifest added to index
+     * Return a new index with new manifest added to index.
+     * A digest has one entry per ref name, or a single entry without ref name when nothing names it. A ref name that
+     * points to another digest is moved to the new manifest. Adding a manifest without ref name keeps the existing
+     * named entries of its digest as they are.
      * @param manifest The manifest
      * @return The index
      */
     public Index withNewManifests(ManifestDescriptor manifest) {
+        String refName = getRefName(manifest);
+        boolean alreadyNamed = false;
         List<ManifestDescriptor> newManifests = new LinkedList<>();
         for (ManifestDescriptor descriptor : manifests) {
+            String existingRefName = getRefName(descriptor);
 
-            // Ignore same digest
             if (descriptor.getDigest().equals(manifest.getDigest())) {
-                continue;
+                // Replaced by the new entry
+                if (existingRefName == null || existingRefName.equals(refName)) {
+                    continue;
+                }
+                alreadyNamed = true;
             }
-
             // Move previous ref
-            if (descriptor.getAnnotations() != null
-                    && descriptor.getAnnotations().containsKey(Const.ANNOTATION_REF)
-                    && manifest.getAnnotations() != null
-                    && manifest.getAnnotations().containsKey(Const.ANNOTATION_REF)
-                    && descriptor
-                            .getAnnotations()
-                            .get(Const.ANNOTATION_REF)
-                            .equals(manifest.getAnnotations().get(Const.ANNOTATION_REF))) {
+            else if (existingRefName != null && existingRefName.equals(refName)) {
+                boolean hasOtherEntry = manifests.stream()
+                        .anyMatch(other -> other.getDigest().equals(descriptor.getDigest())
+                                && !existingRefName.equals(getRefName(other)));
+                if (hasOtherEntry) {
+                    continue;
+                }
                 Map<String, String> newAnnotations = new LinkedHashMap<>(descriptor.getAnnotations());
                 newAnnotations.remove(Const.ANNOTATION_REF);
                 if (newAnnotations.isEmpty()) {
@@ -269,9 +276,16 @@ public final class Index extends Descriptor implements Describable {
             }
             newManifests.add(ManifestDescriptor.fromJson(descriptor.toJson()));
         }
-        newManifests.add(manifest);
+        if (refName != null || !alreadyNamed) {
+            newManifests.add(manifest);
+        }
         return new Index(
                 schemaVersion, mediaType, artifactType, newManifests, annotations, subject, descriptor, registry, json);
+    }
+
+    private static @Nullable String getRefName(ManifestDescriptor descriptor) {
+        Map<String, String> annotations = descriptor.getAnnotations();
+        return annotations != null ? annotations.get(Const.ANNOTATION_REF) : null;
     }
 
     @Override
