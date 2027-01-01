@@ -751,12 +751,17 @@ public final class OCILayout extends OCI<LayoutRef> {
                         || tag.equals(m.getDigest())))
                 .findFirst()
                 .or(() -> SupportedAlgorithm.isSupported(tag)
-                        ? findNestedDescriptor(index, tag, new HashSet<>())
+                        ? findNestedDescriptor(index, tag, new HashSet<>(), 0)
                         : Optional.empty())
                 .orElseThrow(() -> new OrasException("Tag or digest not found: %s".formatted(tag)));
     }
 
-    private Optional<ManifestDescriptor> findNestedDescriptor(Index index, String digest, Set<String> visited) {
+    private Optional<ManifestDescriptor> findNestedDescriptor(
+            Index index, String digest, Set<String> visited, int depth) {
+        if (depth > CopyUtils.MAX_COPY_DEPTH) {
+            throw new OrasException("Maximum index depth (%d) exceeded while looking for %s"
+                    .formatted(CopyUtils.MAX_COPY_DEPTH, digest));
+        }
         for (ManifestDescriptor entry : index.getManifests()) {
             if (digest.equals(entry.getDigest())) {
                 return Optional.of(entry);
@@ -765,7 +770,8 @@ public final class OCILayout extends OCI<LayoutRef> {
             if (isIndexMediaType(entry.getMediaType())
                     && visited.add(entry.getDigest())
                     && Files.exists(getBlobPath(entry))) {
-                Optional<ManifestDescriptor> nested = findNestedDescriptor(readIndex(entry), digest, visited);
+                Optional<ManifestDescriptor> nested =
+                        findNestedDescriptor(readIndex(entry), digest, visited, depth + 1);
                 if (nested.isPresent()) {
                     return nested;
                 }

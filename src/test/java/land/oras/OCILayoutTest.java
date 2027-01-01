@@ -2101,6 +2101,28 @@ class OCILayoutTest {
         assertThrows(OrasException.class, () -> image.layout().getManifest(platform));
     }
 
+    @Test
+    void shouldLimitDepthOfNestedIndexes() throws Exception {
+        MultiPlatformImage image = pushMultiPlatformImage("source");
+        LayoutRef platform =
+                image.ref().withDigest(image.amd64().getDescriptor().getDigest());
+        ManifestDescriptor outermost = image.layout().getIndex(image.ref()).getDescriptor();
+        for (int depth = 2; depth <= CopyUtils.MAX_COPY_DEPTH; depth++) {
+            outermost = image.layout()
+                    .pushIndex(image.ref(), Index.fromManifests(List.of(outermost)))
+                    .getDescriptor();
+        }
+        keepOnlyIndex(image, outermost.getDigest());
+        assertDoesNotThrow(() -> image.layout().getManifest(platform));
+
+        outermost = image.layout()
+                .pushIndex(image.ref(), Index.fromManifests(List.of(outermost)))
+                .getDescriptor();
+        keepOnlyIndex(image, outermost.getDigest());
+        OrasException e = assertThrows(OrasException.class, () -> image.layout().getManifest(platform));
+        assertTrue(e.getMessage().startsWith("Maximum index depth (32) exceeded"), e.getMessage());
+    }
+
     private record MultiPlatformImage(
             Path path, OCILayout layout, LayoutRef ref, Manifest amd64, Manifest arm64, String digest) {}
 
@@ -2126,9 +2148,13 @@ class OCILayoutTest {
     }
 
     private void keepOnlyImageIndex(MultiPlatformImage image) throws IOException {
+        keepOnlyIndex(image, image.digest());
+    }
+
+    private void keepOnlyIndex(MultiPlatformImage image, String digest) throws IOException {
         Path indexPath = image.path().resolve(Const.OCI_LAYOUT_INDEX);
         List<ManifestDescriptor> entries = Index.fromPath(indexPath).getManifests().stream()
-                .filter(m -> image.digest().equals(m.getDigest()))
+                .filter(m -> digest.equals(m.getDigest()))
                 .toList();
         Files.writeString(indexPath, JsonUtils.toJson(Index.fromManifests(entries)));
     }
