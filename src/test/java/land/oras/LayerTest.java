@@ -20,11 +20,14 @@
 
 package land.oras;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import land.oras.utils.SupportedAlgorithm;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -67,6 +70,51 @@ class LayerTest {
                 "sha512:150a14ed5bea6cc731cf86c41566ac427a8db48ef1b9fd626664b3bfbb99071fa4c922f33dde38719b8c8354e2b7ab9d77e0e67fc12843920a712e73d558e197",
                 layer.getDigest());
         assertEquals(2, layer.getSize());
+    }
+
+    @Test
+    void shouldKeepBlobPathOnCopies() throws Exception {
+        Path file = tempDir.resolve("copies.txt");
+        Files.writeString(file, "hello");
+        Map<String, String> annotations = Map.of("a", "b");
+        Layer layer = Layer.fromFile(file);
+
+        Layer withMediaType = layer.withMediaType("text/plain");
+        assertEquals("text/plain", withMediaType.getMediaType());
+        assertEquals(layer.getAnnotations(), withMediaType.getAnnotations());
+        assertFileBacked(file, layer, withMediaType);
+
+        Layer withAnnotations = layer.withAnnotations(annotations);
+        assertEquals(layer.getMediaType(), withAnnotations.getMediaType());
+        assertEquals(annotations, withAnnotations.getAnnotations());
+        assertFileBacked(file, layer, withAnnotations);
+
+        for (Layer chained : new Layer[] {
+            layer.withMediaType("text/plain").withAnnotations(annotations),
+            layer.withAnnotations(annotations).withMediaType("text/plain")
+        }) {
+            assertEquals("text/plain", chained.getMediaType());
+            assertEquals(annotations, chained.getAnnotations());
+            assertFileBacked(file, layer, chained);
+        }
+    }
+
+    @Test
+    void shouldKeepInlineDataOnCopies() {
+        Layer copy = Layer.empty().withMediaType("text/plain").withAnnotations(Map.of("a", "b"));
+        assertEquals("text/plain", copy.getMediaType());
+        assertEquals(Map.of("a", "b"), copy.getAnnotations());
+        assertEquals("e30=", copy.getData());
+        assertArrayEquals("{}".getBytes(), copy.getDataBytes());
+        assertNull(copy.getBlobPath());
+    }
+
+    private static void assertFileBacked(Path file, Layer original, Layer copy) {
+        assertEquals(file, copy.getBlobPath());
+        assertNull(copy.getData());
+        assertEquals(original.getDigest(), copy.getDigest());
+        assertEquals(original.getSize(), copy.getSize());
+        assertArrayEquals("hello".getBytes(), copy.getDataBytes());
     }
 
     @Test
