@@ -109,6 +109,18 @@ public final class Layer extends Descriptor {
     }
 
     /**
+     * Constructor that copies a layer, keeping its inline data or blob path
+     * @param source The layer to copy
+     * @param mediaType The media type
+     * @param annotations The annotations
+     */
+    private Layer(Layer source, @Nullable String mediaType, @Nullable Map<String, String> annotations) {
+        super(source.digest, source.size, mediaType, annotations, null, null, null);
+        this.data = source.data;
+        this.blobPath = source.blobPath;
+    }
+
+    /**
      * Get the data
      * @return The data
      */
@@ -131,7 +143,7 @@ public final class Layer extends Descriptor {
      * @return The new layer
      */
     public Layer withAnnotations(Map<String, String> annotations) {
-        return new Layer(mediaType, digest, size, data, annotations);
+        return new Layer(this, mediaType, annotations);
     }
 
     /**
@@ -140,7 +152,7 @@ public final class Layer extends Descriptor {
      * @return The new layer
      */
     public Layer withMediaType(String mediaType) {
-        return new Layer(mediaType, digest, size, data, annotations);
+        return new Layer(this, mediaType, annotations);
     }
 
     /**
