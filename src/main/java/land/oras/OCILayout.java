@@ -213,8 +213,9 @@ public final class OCILayout extends OCI<LayoutRef> {
             manifest = manifest.withLayers(List.of(configLayer));
         }
 
-        byte[] manifestData = getDescriptorData(manifest);
-        String manifestDigest = digest(layoutRef, manifest);
+        String manifestJson = manifest.getJson() != null ? manifest.getJson() : manifest.toJson();
+        byte[] manifestData = manifestJson.getBytes(StandardCharsets.UTF_8);
+        String manifestDigest = layoutRef.getAlgorithm().digest(manifestData);
 
         ManifestDescriptor manifestDescriptor = ManifestDescriptor.of(
                         Const.DEFAULT_MANIFEST_MEDIA_TYPE, manifestDigest, manifestData.length)
@@ -234,7 +235,7 @@ public final class OCILayout extends OCI<LayoutRef> {
 
         // Write blobs
         try {
-            writeManifest(manifest);
+            writeManifest(manifestDescriptor, manifestData);
             writeOCIIndex(index);
         } catch (IOException e) {
             throw new OrasException("Failed to write manifest", e);
@@ -702,22 +703,6 @@ public final class OCILayout extends OCI<LayoutRef> {
         return getDescriptor(ref).withRegistry(ref.getFolder().toString()).withJson(null);
     }
 
-    private byte[] getDescriptorData(Descriptor descriptor) {
-        if (descriptor.getJson() != null) {
-            return descriptor.getJson().getBytes();
-        }
-        return descriptor.toJson().getBytes();
-    }
-
-    private String digest(LayoutRef layoutRef, Descriptor descriptor) {
-        return layoutRef
-                .getAlgorithm()
-                .digest(
-                        descriptor.getJson() != null
-                                ? descriptor.getJson().getBytes()
-                                : descriptor.toJson().getBytes());
-    }
-
     private Path getOciLayoutPath() {
         return path.resolve(Const.OCI_LAYOUT_FILE);
     }
@@ -836,27 +821,15 @@ public final class OCILayout extends OCI<LayoutRef> {
         }
     }
 
-    private void writeManifest(Manifest manifest) throws IOException {
-        ManifestDescriptor descriptor = manifest.getDescriptor();
+    private void writeManifest(ManifestDescriptor descriptor, byte[] manifestData) throws IOException {
         Path manifestFile = getBlobPath(descriptor);
-        Path manifestPrefixDirectory =
-                getBlobAlgorithmPath(manifest.getDescriptor().getDigest());
-
-        if (!Files.exists(manifestPrefixDirectory)) {
-            Files.createDirectory(manifestPrefixDirectory);
-        }
-        // Skip if already exists
+        Files.createDirectories(manifestFile.getParent());
         if (Files.exists(manifestFile)) {
             LOG.debug("Manifest already exists: {}", manifestFile);
             return;
         }
-        if (manifest.getJson() == null) {
-            LOG.debug("Writing new manifest: {}", manifestFile);
-            Files.writeString(manifestFile, manifest.toJson());
-        } else {
-            LOG.debug("Writing existing manifest: {}", manifestFile);
-            Files.writeString(manifestFile, manifest.getJson());
-        }
+        LOG.debug("Writing manifest: {}", manifestFile);
+        Files.write(manifestFile, manifestData);
     }
 
     private void writeIndex(Index index, String indexJson) throws IOException {

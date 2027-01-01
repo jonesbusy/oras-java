@@ -22,9 +22,15 @@ package land.oras;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 import land.oras.utils.Const;
+import land.oras.utils.SupportedAlgorithm;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 
@@ -42,6 +48,23 @@ class ManifestDescriptorTest {
         assertEquals(253, descriptor.getSize());
         assertEquals(Platform.empty(), descriptor.getPlatform());
         assertEquals(Map.of(), descriptor.getAnnotations());
+    }
+
+    @Test
+    void shouldDescribeUtf8ManifestBytes(@TempDir Path path) throws IOException {
+        Manifest manifest = Manifest.empty().withAnnotations(Map.of("name", "café"));
+        byte[] bytes = manifest.toJson().getBytes(StandardCharsets.UTF_8);
+        ManifestDescriptor descriptor = ManifestDescriptor.of(manifest);
+        assertEquals(bytes.length, descriptor.getSize());
+        assertEquals(SupportedAlgorithm.getDefault().digest(bytes), descriptor.getDigest());
+
+        OCILayout layout = OCILayout.Builder.builder().defaults(path).build();
+        Manifest pushed = layout.pushManifest(LayoutRef.parse(path.toString()), manifest);
+        ManifestDescriptor stored = ManifestDescriptor.of(pushed);
+        Path blob = path.resolve("blobs/sha256")
+                .resolve(SupportedAlgorithm.getDigest(pushed.getDescriptor().getDigest()));
+        assertEquals(Files.size(blob), stored.getSize());
+        assertEquals(SupportedAlgorithm.getDefault().digest(blob), stored.getDigest());
     }
 
     @Test
