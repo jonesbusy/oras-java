@@ -312,6 +312,7 @@ public final class OCILayout extends OCI<LayoutRef> {
             throw new OrasException("Blob not found: %s".formatted(manifestPath));
         }
 
+        verifyBlobDigest(manifestPath);
         return Manifest.fromPath(manifestPath).withDescriptor(descriptor);
     }
 
@@ -585,6 +586,7 @@ public final class OCILayout extends OCI<LayoutRef> {
             String entryDigest = entry.getDigest();
             referencedDigests.add(entryDigest);
             Path blobPath = getBlobPath(entry);
+            verifyBlobDigest(blobPath);
 
             // Nested index
             if (isIndexMediaType(entry.getMediaType())) {
