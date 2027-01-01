@@ -765,7 +765,13 @@ public final class HttpClient {
                 && getPort(uri1) == getPort(uri2);
     }
 
-    static boolean isSameOrigin(URI uri1, URI uri2) {
+    /**
+     * Compares the scheme, host and effective port of two URIs.
+     * @param uri1 the first URI
+     * @param uri2 the second URI
+     * @return whether both URIs share an origin
+     */
+    public static boolean isSameOrigin(URI uri1, URI uri2) {
         return Objects.equals(uri1.getScheme(), uri2.getScheme()) && sameHostAndPort(uri1, uri2);
     }
 

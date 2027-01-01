@@ -47,6 +47,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import land.oras.auth.AuthProvider;
 import land.oras.auth.AuthStoreAuthenticationProvider;
 import land.oras.auth.BearerTokenProvider;
@@ -664,26 +665,25 @@ public final class Registry extends OCI<ContainerRef> {
         }
         handleError(response);
         Referrers page = JsonUtils.fromJson(response.response(), Referrers.class);
-        String last = getLastParamFromLink(response);
-        if (last == null) {
+        URI nextUri = nextReferrersUri(uri, response);
+        if (nextUri == null) {
             return page;
         }
         // Follow pagination links, accumulating all referrers, guarded against unbounded loops.
         List<ManifestDescriptor> allManifests = new ArrayList<>(page.getManifests());
-        for (int pageNum = 1; last != null; pageNum++) {
+        for (int pageNum = 1; nextUri != null; pageNum++) {
             if (referrerListMaxPages > 0 && pageNum >= referrerListMaxPages) {
                 throw new OrasException(
                         "Referrer listing exceeded %d pages: possible self-referential Link header from a rogue registry"
                                 .formatted(referrerListMaxPages));
             }
-            URI nextUri = URI.create("%s://%s".formatted(getScheme(), ref.getReferrersPath(this, artifactType, last)));
             HttpClient.ResponseWrapper<String> nextResponse = client.get(
                     nextUri, Map.of(Const.ACCEPT_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE), Scopes.of(ref), authProvider);
             logResponse(nextResponse);
             handleError(nextResponse);
             Referrers nextPage = JsonUtils.fromJson(nextResponse.response(), Referrers.class);
             allManifests.addAll(nextPage.getManifests());
-            last = getLastParamFromLink(nextResponse);
+            nextUri = nextReferrersUri(nextUri, nextResponse);
         }
         return Referrers.from(allManifests);
     }
@@ -2064,6 +2064,27 @@ public final class Registry extends OCI<ContainerRef> {
         logResponse(response);
         handleError(response);
         return new ResolvedRegistry(ref.getRegistry(), response.headers());
+    }
+
+    private static final Pattern NEXT_LINK = Pattern.compile(
+            "<([^<>]+)>[^,<>]*?;\\s*rel\\s*=\\s*(?:\"next\"|next)(?=\\s*(?:;|,|$))", Pattern.CASE_INSENSITIVE);
+
+    private static @Nullable URI nextReferrersUri(URI current, HttpClient.ResponseWrapper<String> response) {
+        String link = response.headers().get(Const.LINK_HEADER.toLowerCase());
+        if (link == null) {
+            return null;
+        }
+        var matcher = NEXT_LINK.matcher(link);
+        if (!matcher.find()) {
+            return null;
+        }
+        String target = matcher.group(1);
+        // URI.resolve drops the final path segment for query-only references.
+        URI next = current.resolve(target.startsWith("?") ? current.getRawPath() + target : target);
+        if (!HttpClient.isSameOrigin(current, next)) {
+            throw new OrasException("Referrer pagination link points to a different origin");
+        }
+        return next;
     }
 
     private @Nullable String getLastParamFromLink(HttpClient.ResponseWrapper<String> response) {

@@ -85,6 +85,7 @@ import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @WireMockTest
 @Execution(ExecutionMode.SAME_THREAD)
@@ -2557,6 +2558,50 @@ class RegistryWireMockTest {
         assertTrue(
                 exception.getMessage().contains("Referrer listing exceeded 2 pages"),
                 "Unexpected message: " + exception.getMessage());
+    }
+
+    @Test
+    void shouldRejectCrossOriginReferrerLink(WireMockRuntimeInfo wmRuntimeInfo) {
+        String digest = "sha256:" + "a".repeat(64);
+        String path = "/v2/library/test/referrers/" + digest;
+        wmRuntimeInfo
+                .getWireMock()
+                .register(WireMock.get(WireMock.urlEqualTo(path))
+                        .willReturn(WireMock.okJson("{\"manifests\":[]}")
+                                .withHeader("Link", "<//localhost:1" + path + "?cursor=next>; rel=\"next\"")));
+        Registry registry = Registry.Builder.builder().withInsecure(true).build();
+        ContainerRef ref = ContainerRef.parse("localhost:" + wmRuntimeInfo.getHttpPort() + "/library/test")
+                .withDigest(digest);
+        OrasException error = assertThrows(OrasException.class, () -> registry.getReferrers(ref, null));
+        assertTrue(error.getMessage().contains("different origin"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void shouldFollowOpaqueReferrerCursor(boolean queryOnly, WireMockRuntimeInfo wmRuntimeInfo) {
+        String digest = "sha256:" + "a".repeat(64);
+        String path = "/v2/library/test/referrers/" + digest;
+        String query = "?cursor=next%2Bpage%3D&n=1";
+        String next = queryOnly ? query : path + query;
+        String page = """
+                {"mediaType":"application/vnd.oci.image.index.v1+json","manifests":\
+                [{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"%s","size":1}]}""";
+        String first = "sha256:" + "b".repeat(64);
+        String second = "sha256:" + "c".repeat(64);
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        wireMock.register(WireMock.get(WireMock.urlEqualTo(path))
+                .willReturn(WireMock.okJson(page.formatted(first)).withHeader("Link", "<" + next + ">; rel=\"next\"")));
+        wireMock.register(
+                WireMock.get(WireMock.urlEqualTo(path + query)).willReturn(WireMock.okJson(page.formatted(second))));
+
+        Registry registry = Registry.Builder.builder().withInsecure(true).build();
+        ContainerRef ref = ContainerRef.parse("localhost:" + wmRuntimeInfo.getHttpPort() + "/library/test")
+                .withDigest(digest);
+        assertEquals(
+                List.of(first, second),
+                registry.getReferrers(ref, null).getManifests().stream()
+                        .map(ManifestDescriptor::getDigest)
+                        .toList());
     }
 
     @Test
