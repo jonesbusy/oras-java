@@ -280,6 +280,14 @@ public final class OCILayout extends OCI<LayoutRef> {
         return index;
     }
 
+    /**
+     * Retrieve an index from the layout.
+     * A tag or digest that names an index returns that index. Use a ref without a tag to list the whole layout.
+     * A ref that names a manifest also returns {@code index.json}, unlike {@link Registry#getIndex}, which throws.
+     * @param ref The ref
+     * @return The index named by the ref, or {@code index.json} when the ref has no tag or names a manifest
+     * @throws OrasException if the tag or digest is not in the layout, or the index blob does not match its digest
+     */
     @Override
     public Index getIndex(LayoutRef ref) {
         if (ref.getTag() == null) {
@@ -785,6 +793,7 @@ public final class OCILayout extends OCI<LayoutRef> {
         if (!Files.exists(indexPath)) {
             throw new OrasException("Blob not found: %s".formatted(indexPath));
         }
+        verifyBlobDigest(indexPath);
         return Index.fromJson(JsonUtils.readFile(indexPath)).withDescriptor(descriptor);
     }
 

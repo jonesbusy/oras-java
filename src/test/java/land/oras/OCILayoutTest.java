@@ -2123,6 +2123,41 @@ class OCILayoutTest {
         assertTrue(e.getMessage().startsWith("Maximum index depth (32) exceeded"), e.getMessage());
     }
 
+    @Test
+    void shouldRejectIndexBlobThatDoesNotMatchItsDigest() throws Exception {
+        MultiPlatformImage image = pushMultiPlatformImage("source");
+        Path indexBlob =
+                image.path().resolve("blobs").resolve("sha256").resolve(SupportedAlgorithm.getDigest(image.digest()));
+        Index edited = Index.fromManifests(List.of(image.arm64().getDescriptor()));
+        Files.writeString(indexBlob, JsonUtils.toJson(edited));
+        OCILayout target = OCILayout.Builder.builder()
+                .defaults(layoutPath.resolve("target"))
+                .build();
+        LayoutRef targetRef = LayoutRef.parse("%s:multi".formatted(layoutPath.resolve("target")));
+        OrasException e = assertThrows(OrasException.class, () -> image.layout().getIndex(image.ref()));
+        assertTrue(e.getMessage().startsWith("Blob integrity check failed"), e.getMessage());
+        assertThrows(
+                OrasException.class,
+                () -> CopyUtils.copy(image.layout(), image.ref(), target, targetRef, CopyUtils.CopyOptions.shallow()));
+    }
+
+    @Test
+    void shouldGetReferrerThatIsAnIndex() {
+        MultiPlatformImage image = pushMultiPlatformImage("source");
+        Subject subject = image.layout().getDescriptor(image.ref()).toSubject();
+        Index referrer = Index.fromJson("{\"schemaVersion\":2,\"mediaType\":\"%s\",\"manifests\":[],\"subject\":%s}"
+                .formatted(Const.DEFAULT_INDEX_MEDIA_TYPE, JsonUtils.toJson(subject)));
+        String digest = image.layout()
+                .pushIndex(LayoutRef.parse(image.path().toString()), referrer)
+                .getDescriptor()
+                .getDigest();
+        List<ManifestDescriptor> referrers =
+                image.layout().getReferrers(image.ref(), null).getManifests();
+        assertEquals(
+                List.of(digest),
+                referrers.stream().map(ManifestDescriptor::getDigest).toList());
+    }
+
     private record MultiPlatformImage(
             Path path, OCILayout layout, LayoutRef ref, Manifest amd64, Manifest arm64, String digest) {}
 
