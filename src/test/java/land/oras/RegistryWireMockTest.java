@@ -307,6 +307,42 @@ class RegistryWireMockTest {
     }
 
     @Test
+    void shouldResolveRelativeBlobUploadLocation(WireMockRuntimeInfo info) {
+        WireMock server = info.getWireMock();
+        String uploads = "/v2/library/test/blobs/uploads/";
+        server.register(head(urlPathMatching("/v2/library/test/blobs/.*")).willReturn(WireMock.notFound()));
+        server.register(post(WireMock.urlPathEqualTo(uploads))
+                .willReturn(WireMock.status(202).withHeader("Location", "session")));
+        server.register(WireMock.put(WireMock.urlPathEqualTo(uploads + "session"))
+                .withQueryParam("digest", WireMock.matching("sha256:.*"))
+                .willReturn(WireMock.created()));
+
+        Registry registry = Registry.Builder.builder().withInsecure(true).build();
+        registry.pushBlob(ContainerRef.parse("localhost:" + info.getHttpPort() + "/library/test"), new byte[] {1});
+    }
+
+    @Test
+    void shouldResolveEachPatchLocationAgainstCurrentSession(WireMockRuntimeInfo info) throws IOException {
+        WireMock server = info.getWireMock();
+        String uploads = "/v2/library/test/blobs/uploads/";
+        server.register(head(urlPathMatching("/v2/library/test/blobs/.*")).willReturn(WireMock.notFound()));
+        server.register(post(WireMock.urlPathEqualTo(uploads))
+                .willReturn(WireMock.status(202).withHeader("Location", "sessions/first")));
+        server.register(WireMock.patch(WireMock.urlEqualTo(uploads + "sessions/first"))
+                .willReturn(WireMock.status(202).withHeader("Location", "second")));
+        server.register(WireMock.patch(WireMock.urlEqualTo(uploads + "sessions/second"))
+                .willReturn(WireMock.status(202).withHeader("Location", "?state=done")));
+        server.register(WireMock.put(WireMock.urlPathEqualTo(uploads + "sessions/second"))
+                .withQueryParam("state", WireMock.equalTo("done"))
+                .withQueryParam("digest", WireMock.matching("sha256:.*"))
+                .willReturn(WireMock.created()));
+
+        Registry registry = Registry.Builder.builder().withInsecure(true).build();
+        Path blob = Files.writeString(configDir.resolve("relative-upload.txt"), "abcd");
+        registry.pushBlobChunked(ContainerRef.parse("localhost:" + info.getHttpPort() + "/library/test"), blob, 2L);
+    }
+
+    @Test
     void shouldRejectForeignBlobUploadLocation(WireMockRuntimeInfo wmRuntimeInfo) {
         WireMock wireMock = wmRuntimeInfo.getWireMock();
         WireMockServer foreignUpload =
