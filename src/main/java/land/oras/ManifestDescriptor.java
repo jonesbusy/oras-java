@@ -25,6 +25,7 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Objects;
 import land.oras.utils.Const;
@@ -234,10 +235,9 @@ public final class ManifestDescriptor {
      */
     public static ManifestDescriptor of(
             Manifest manifest, Platform platform, Annotations annotations, SupportedAlgorithm supportedAlgorithm) {
-        String json = manifest.toJson();
-        String digest = supportedAlgorithm.digest(json.getBytes());
-        long size = json.length();
-        return ManifestDescriptor.of(manifest.getMediaType(), digest, size)
+        byte[] bytes = manifest.toJson().getBytes(StandardCharsets.UTF_8);
+        String digest = supportedAlgorithm.digest(bytes);
+        return ManifestDescriptor.of(manifest.getMediaType(), digest, bytes.length)
                 .withAnnotations(annotations.manifestAnnotations())
                 .withPlatform(platform)
                 .withArtifactType(manifest.getArtifactTypeAsString());
