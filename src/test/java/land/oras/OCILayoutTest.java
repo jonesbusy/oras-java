@@ -33,6 +33,7 @@ import java.util.Set;
 import land.oras.exception.OrasException;
 import land.oras.policy.ContainersPolicy;
 import land.oras.utils.Const;
+import land.oras.utils.JsonUtils;
 import land.oras.utils.SupportedAlgorithm;
 import land.oras.utils.ZotContainer;
 import org.junit.jupiter.api.Test;
@@ -2042,5 +2043,105 @@ class OCILayoutTest {
 
         // Shared config blob must be kept
         assertBlobExists(ociLayoutPath, configDigest);
+    }
+
+    @Test
+    void shouldCopyMultiPlatformImageOutOfLayout() {
+        MultiPlatformImage image = pushMultiPlatformImage("source");
+        assertCopiesImage(image);
+    }
+
+    @Test
+    void shouldCopyMultiPlatformImageOutOfLayoutListingOnlyItsIndex() throws Exception {
+        MultiPlatformImage image = pushMultiPlatformImage("source");
+        keepOnlyImageIndex(image);
+        assertCopiesImage(image);
+    }
+
+    @Test
+    void shouldFindPlatformListedOnlyInNestedIndex() throws Exception {
+        MultiPlatformImage image = pushMultiPlatformImage("source");
+        keepOnlyImageIndex(image);
+        String arm64Digest = image.arm64().getDescriptor().getDigest();
+        LayoutRef unknown = image.ref().withDigest(SupportedAlgorithm.SHA256.digest(new byte[] {1}));
+        assertEquals(
+                arm64Digest,
+                image.layout()
+                        .getManifest(image.ref().withDigest(arm64Digest))
+                        .getDescriptor()
+                        .getDigest());
+        assertThrows(OrasException.class, () -> image.layout().getManifest(unknown));
+    }
+
+    @Test
+    void shouldReturnIndexNamedByReference() {
+        MultiPlatformImage image = pushMultiPlatformImage("source");
+        OCILayout layout = image.layout();
+        LayoutRef root = LayoutRef.parse(image.path().toString());
+        LayoutRef platform = root.withDigest(image.amd64().getDescriptor().getDigest());
+        LayoutRef missing = LayoutRef.parse("%s:missing".formatted(image.path()));
+        assertEquals(2, layout.getIndex(image.ref()).getManifests().size());
+        assertEquals(
+                2,
+                layout.getIndex(root.withDigest(image.digest())).getManifests().size());
+        assertEquals(3, layout.getIndex(root).getManifests().size());
+        assertEquals(3, layout.getIndex(platform).getManifests().size());
+        assertThrows(OrasException.class, () -> layout.getIndex(missing));
+    }
+
+    @Test
+    void shouldFailWhenIndexBlobIsMissing() throws Exception {
+        MultiPlatformImage image = pushMultiPlatformImage("source");
+        keepOnlyImageIndex(image);
+        Files.delete(
+                image.path().resolve("blobs").resolve("sha256").resolve(SupportedAlgorithm.getDigest(image.digest())));
+        LayoutRef platform =
+                image.ref().withDigest(image.amd64().getDescriptor().getDigest());
+        assertThrows(OrasException.class, () -> image.layout().getIndex(image.ref()));
+        assertThrows(OrasException.class, () -> image.layout().getManifest(platform));
+    }
+
+    private record MultiPlatformImage(
+            Path path, OCILayout layout, LayoutRef ref, Manifest amd64, Manifest arm64, String digest) {}
+
+    private MultiPlatformImage pushMultiPlatformImage(String name) {
+        Path path = layoutPath.resolve(name);
+        OCILayout layout = OCILayout.Builder.builder().defaults(path).build();
+        LayoutRef ref = LayoutRef.parse("%s:multi".formatted(path));
+        Manifest amd64 = pushPlatform(layout, path, "amd64");
+        Manifest arm64 = pushPlatform(layout, path, "arm64");
+        Index index = Index.fromManifests(List.of(
+                amd64.getDescriptor().withPlatform(Platform.of("linux", "amd64")),
+                arm64.getDescriptor().withPlatform(Platform.of("linux", "arm64"))));
+        String digest = layout.pushIndex(ref, index).getDescriptor().getDigest();
+        return new MultiPlatformImage(path, layout, ref, amd64, arm64, digest);
+    }
+
+    private Manifest pushPlatform(OCILayout layout, Path path, String arch) {
+        LayoutRef ref = LayoutRef.parse(path.toString());
+        byte[] content = arch.getBytes(StandardCharsets.UTF_8);
+        Layer layer = layout.pushBlob(ref.withDigest(SupportedAlgorithm.SHA256.digest(content)), content);
+        Config config = layout.pushConfig(ref.withDigest(Config.empty().getDigest()), Config.empty());
+        return layout.pushManifest(ref, Manifest.empty().withConfig(config).withLayers(List.of(layer)));
+    }
+
+    private void keepOnlyImageIndex(MultiPlatformImage image) throws IOException {
+        Path indexPath = image.path().resolve(Const.OCI_LAYOUT_INDEX);
+        List<ManifestDescriptor> entries = Index.fromPath(indexPath).getManifests().stream()
+                .filter(m -> image.digest().equals(m.getDigest()))
+                .toList();
+        Files.writeString(indexPath, JsonUtils.toJson(Index.fromManifests(entries)));
+    }
+
+    private void assertCopiesImage(MultiPlatformImage image) {
+        Path path = layoutPath.resolve("target");
+        OCILayout target = OCILayout.Builder.builder().defaults(path).build();
+        LayoutRef targetRef = LayoutRef.parse("%s:multi".formatted(path));
+        CopyUtils.copy(image.layout(), image.ref(), target, targetRef, CopyUtils.CopyOptions.shallow());
+        assertEquals(image.digest(), target.getDescriptor(targetRef).getDigest());
+        for (Manifest platform : List.of(image.amd64(), image.arm64())) {
+            String digest = platform.getDescriptor().getDigest();
+            assertDoesNotThrow(() -> target.getManifest(targetRef.withDigest(digest)));
+        }
     }
 }
