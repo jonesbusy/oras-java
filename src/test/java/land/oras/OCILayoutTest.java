@@ -79,6 +79,71 @@ class OCILayoutTest {
     }
 
     @Test
+    void shouldKeepAllTagsOfSameManifest() {
+        Path path = layoutPath.resolve("shouldKeepAllTagsOfSameManifest");
+        OCILayout ociLayout = OCILayout.Builder.builder().defaults(path).build();
+        LayoutRef ref = LayoutRef.of(ociLayout, "one");
+
+        Manifest first = ociLayout.pushManifest(ref, Manifest.empty());
+        Manifest second = ociLayout.pushManifest(ref.withTag("two"), Manifest.empty());
+        String digest = first.getDescriptor().getDigest();
+        assertEquals(digest, second.getDescriptor().getDigest());
+        assertEquals(List.of("one", "two"), ociLayout.getTags(ref).tags());
+
+        // Same tag and digest pushes add nothing
+        ociLayout.pushManifest(ref.withTag("two"), Manifest.empty());
+        ociLayout.pushManifest(ref.withDigest(digest), Manifest.empty());
+        assertEquals(List.of("one", "two"), ociLayout.getTags(ref).tags());
+        assertEquals(
+                2,
+                ociLayout
+                        .getIndex(LayoutRef.parse(path.toString()))
+                        .getManifests()
+                        .size());
+
+        // Move one tag
+        Manifest other =
+                ociLayout.pushManifest(ref.withTag("two"), Manifest.empty().withAnnotations(Map.of("foo", "bar")));
+        assertEquals(List.of("one", "two"), ociLayout.getTags(ref).tags());
+        assertEquals(digest, ociLayout.getManifest(ref).getDescriptor().getDigest());
+        assertEquals(
+                other.getDescriptor().getDigest(),
+                ociLayout.getManifest(ref.withTag("two")).getDescriptor().getDigest());
+        assertEquals(
+                2,
+                ociLayout
+                        .getIndex(LayoutRef.parse(path.toString()))
+                        .getManifests()
+                        .size());
+    }
+
+    @Test
+    void shouldKeepAllTagsOfSameIndex() {
+        Path path = layoutPath.resolve("shouldKeepAllTagsOfSameIndex");
+        OCILayout ociLayout = OCILayout.Builder.builder().defaults(path).build();
+        LayoutRef ref = LayoutRef.of(ociLayout, "one");
+
+        ociLayout.pushIndex(ref, Index.fromManifests(List.of()));
+        ociLayout.pushIndex(ref.withTag("two"), Index.fromManifests(List.of()));
+
+        assertEquals(List.of("one", "two"), ociLayout.getTags(ref).tags());
+    }
+
+    @Test
+    void shouldListReferrerWithSeveralTagsOnce() {
+        Path path = layoutPath.resolve("shouldListReferrerWithSeveralTagsOnce");
+        OCILayout ociLayout = OCILayout.Builder.builder().defaults(path).build();
+        LayoutRef ref = LayoutRef.of(ociLayout, "subject");
+
+        Manifest subject = ociLayout.pushManifest(ref, Manifest.empty());
+        Manifest referrer = Manifest.empty().withSubject(subject.getDescriptor().toSubject());
+        ociLayout.pushManifest(ref.withTag("one"), referrer);
+        ociLayout.pushManifest(ref.withTag("two"), referrer);
+
+        assertEquals(1, ociLayout.getReferrers(ref, null).getManifests().size());
+    }
+
+    @Test
     void shouldPushEmptyManifest() {
         Path path = layoutPath.resolve("shouldPushManifest");
         LayoutRef layoutRef = LayoutRef.parse("%s".formatted(path.toString()));
